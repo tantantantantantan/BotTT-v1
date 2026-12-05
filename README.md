@@ -66,3 +66,17 @@ The original builder documentation names 2026-09-30; `generate_tester_license.ba
 The `owner_tools/` directory, signing keys, issued licenses, archives, browser profiles, and generated builds are intentionally excluded. License-generation scripts require owner-only files and cannot run from a clean clone alone. `build_exe.bat` also expects a local `license.json` for distribution.
 
 Keep visitor-presence/CAPTCHA checks manual and preserve the stop before payment. Do not commit cookies, session tokens, private keys, or unsanitized browser captures.
+
+## Seat stage fixes ("free seat found but not booked")
+
+Reproduced offline with `tests/fixtures/booking_seat_map.html` (`tests/test_seats.py`):
+
+| Cause | Old behaviour | Now |
+|---|---|---|
+| Seat map drawn a moment after `#tableseats` appears | first snapshot saw 0 free → zone switched | re-snapshots up to 2.5 s before leaving the zone |
+| `validateseat.php` slower than 1.8 s under load | `VALIDATE_TIMEOUT`, seat skipped | waits up to 8 s, but a "seat not available" popup still fails fast |
+| Page marks the seat selected a little after the response | checked after 25 ms → `DOM_NOT_SELECTED` | waits up to 2 s for the selected mark |
+| Unrelated modal/legend always visible on the seat page | every click counted as `SEAT_POPUP` | only popups that appear after the click count (`#popup_alert` always counts) |
+| Response `{"result":1}` / `"true"` | treated as rejected | accepted |
+
+The snapshot log now shows `Available N (ทั้งหมด T, ไม่ว่าง B, ราคาไม่ตรง P)` and the zone-switch line shows the reason.

@@ -1,0 +1,63 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>seat map fixture</title>
+<style>td{width:18px;height:18px;border:1px solid #999}</style></head>
+<body>
+<!-- Sanitized seat-map fixture. Query options:
+     render=ms      seats are first drawn as unavailable, real state after ms
+     domlag=ms      selected class/hidden input appear ms after validate
+     modal=1        an unrelated, always-visible .modal on the page
+     taken=A-1,A-2  seats the server rejects (popup like the live site)
+     vdelay=ms      validateseat.php is answered ms after the click
+     result=1       validateseat.php returns {"result":1} instead of true -->
+<div class="modal" id="legend" style="display:none">Legend: green = available</div>
+<form id="frm"><div id="hidden"></div></form>
+<div id="seats"></div>
+<div id="popup_alert" style="display:none">The selected seat is not available. Please select new seat.
+  <button class="btn-red" onclick="document.getElementById('popup_alert').style.display='none'">Close</button></div>
+<script>
+  var q = new URLSearchParams(location.search);
+  var render = parseInt(q.get('render') || '0', 10);
+  var vdelay = parseInt(q.get('vdelay') || '0', 10);
+  var domlag = parseInt(q.get('domlag') || '0', 10);
+  var taken = (q.get('taken') || '').split(',');
+  if (q.get('modal') === '1') document.getElementById('legend').style.display = 'block';
+  window.validations = [];
+
+  function draw(ready) {
+    var html = '<table id="tableseats"><tr>';
+    for (var i = 1; i <= 6; i++) {
+      var t = 'A-' + i;
+      var cls = ready ? 'seatuncheck' : 'seatnotavail';
+      html += '<td title="' + t + '" data-info=\'{"id":"' + i + '","seat":"S' + i + '*3500","seatk":"k' + i + '"}\' onclick="pick(\'' + t + '\')">'
+           + '<div id="checkseat-' + t + '" class="' + cls + '"></div></td>';
+    }
+    document.getElementById('seats').innerHTML = html + '</tr></table>';
+  }
+
+  function pick(t) {
+    var box = document.getElementById('checkseat-' + t);
+    var selecting = box.className.indexOf('seatchecked') < 0;
+    new Promise(function (ok) { setTimeout(ok, vdelay); })
+      .then(function () { return fetch('/booking/3m/validateseat.php?seat=' + t + '&sel=' + (selecting ? 1 : 0)); })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        window.validations.push(t);
+        var ok = d.result === true || d.result === 1;
+        if (!ok) { document.getElementById('popup_alert').style.display = 'block'; return; }
+        setTimeout(function () {
+          if (selecting) {
+            box.className = 'seatchecked';
+            document.getElementById('hidden').insertAdjacentHTML('beforeend',
+              '<input type="hidden" name="chkSeats[]" id="hid-checkseat-' + t + '" value="' + t + '">');
+          } else {
+            box.className = 'seatuncheck';
+            var h = document.getElementById('hid-checkseat-' + t); if (h) h.remove();
+          }
+        }, domlag);
+      });
+  }
+
+  draw(render === 0);
+  if (render > 0) setTimeout(function () { draw(true); }, render);
+</script>
+</body></html>

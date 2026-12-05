@@ -379,6 +379,10 @@ class ThaiTicketMajorBot:
 
         # How long a clicked zone may take to show its seat map
         self.zone_seat_wait_ms = 6000
+        # seat stage: wait for slow validateseat.php / DOM / late rendering
+        self.seat_validate_timeout_ms = 8000
+        self.seat_dom_wait_ms = 2000
+        self.seat_render_wait_ms = 2500
 
     # ==========================================================
     # MAIN
@@ -705,8 +709,9 @@ class ThaiTicketMajorBot:
                             and self._request_zone_switch
                         ):
                             self.status(
-                                "⚡ Seat แรกของ Zone นี้ไม่ผ่าน "
-                                "→ เปลี่ยน Zone ทันที"
+                                f"⚡ Zone {self.selected_zone} จองไม่ได้ "
+                                f"({self._seat_failure_reason or 'ไม่ทราบสาเหตุ'}) "
+                                "→ เปลี่ยน Zone"
                             )
 
                             switched = self.return_to_zone_map(page)
@@ -3710,7 +3715,7 @@ class ThaiTicketMajorBot:
     # SEAT POPUP / ZONE FAILOVER
     # ==========================================================
 
-    def _dismiss_seat_popup_if_present(self, page):
+    def _dismiss_seat_popup_if_present(self, page, baseline=None):
         """
         รองรับ popup แจ้ง Seat ไม่ว่างของ ThaiTicketMajor เช่น:
 
@@ -3721,6 +3726,11 @@ class ThaiTicketMajorBot:
         Popup นี้อยู่ใน Fancybox และต้องกด Close ก่อน
         จึงจะเลือกที่นั่งอื่นต่อได้.
         """
+
+        # With a baseline (popups visible before the seat click), an
+        # unrelated modal that was already open is not a seat popup.
+        if baseline is not None and not self._new_seat_popup(page, baseline):
+            return None
 
         popup_selectors = [
             "#popup_alert:visible",
@@ -3944,7 +3954,7 @@ class ThaiTicketMajorBot:
         self._perf_last[name] = ms
         return ms
 
-    def snapshot_usable_seats(self, page, excluded_titles=None):
+    def snapshot_usable_seats(self, page, excluded_titles=None, quiet=False):
         """v3.1: one browser round-trip for the entire seat map.
 
         Availability, data-info and child state are evaluated in-page once.
@@ -3967,12 +3977,17 @@ class ThaiTicketMajorBot:
                     !!td.querySelector('.seatnotavail,.seatsocialdis') ||
                     checkCls.includes('seatnotavail');
                 return {title, rawInfo, blocked};
-            }).filter(x => x.title && x.rawInfo && !x.blocked)
+            }).filter(x => x.title && x.rawInfo)
             """
         )
 
         seats = []
+        total = len(raw or [])
+        blocked = price_skipped = 0
         for item in raw or []:
+            if item.get("blocked"):
+                blocked += 1
+                continue
             title = item.get("title", "")
             if not title or title in excluded_titles:
                 continue
@@ -3993,13 +4008,46 @@ class ThaiTicketMajorBot:
             }
             if self.selection_mode == "PRICE" and self.preferred_price > 0:
                 if seat["price"] != self.preferred_price:
+                    price_skipped += 1
                     continue
             if not self._seat_matches_price_range(seat):
+                price_skipped += 1
                 continue
             seats.append(seat)
 
         ms = self._perf("snapshot_ms", t0)
-        self.status(f"⚡ Snapshot {ms:.0f}ms | Available {len(seats)}")
+        self._last_seat_counts = {
+            "total": total, "blocked": blocked, "price_skipped": price_skipped,
+            "usable": len(seats),
+        }
+        if not quiet:
+            detail = f"ทั้งหมด {total}, ไม่ว่าง {blocked}"
+            if price_skipped:
+                detail += f", ราคาไม่ตรง {price_skipped}"
+            self.status(f"⚡ Snapshot {ms:.0f}ms | Available {len(seats)} ({detail})")
+        return seats
+
+    def _wait_for_usable_seats(self, page, excluded_titles, quantity):
+        """The seat table can exist before its availability is drawn.
+
+        Re-snapshot quietly for up to seat_render_wait_ms instead of
+        abandoning a zone whose seats are still rendering.
+        """
+        seats = self.snapshot_usable_seats(page, excluded_titles)
+        if len(seats) >= quantity:
+            return seats
+        deadline = time.perf_counter() + self.seat_render_wait_ms / 1000.0
+        while time.perf_counter() < deadline:
+            if self.should_stop():
+                raise Exception("BOT_STOPPED")
+            page.wait_for_timeout(120)
+            try:
+                seats = self.snapshot_usable_seats(page, excluded_titles, quiet=True)
+            except Exception:
+                continue
+            if len(seats) >= quantity:
+                self.status(f"⚡ ผังที่นั่งโหลดเสร็จ | Available {len(seats)}")
+                return seats
         return seats
 
     def read_seats(self, page):
@@ -4161,57 +4209,92 @@ class ThaiTicketMajorBot:
 
         raise Exception(" | ".join(errors[-3:]))
 
+    # Popups that always mean "this seat failed". Generic dialog/modal
+    # containers only count when they appear *after* the click, because the
+    # seat page can show unrelated modals (legend, notices) the whole time.
+    SEAT_POPUP_SPECIFIC = (
+        "#popup_alert",
+        ".swal2-container",
+        ".bootbox",
+    )
+    SEAT_POPUP_GENERIC = (
+        '[role="dialog"]',
+        ".fancybox-wrap",
+        ".fancybox-overlay",
+        ".modal",
+    )
+
+    def _visible_popup_selectors(self, page):
+        """One evaluate: which popup selectors are visible right now."""
+        try:
+            return set(page.evaluate(
+                """sels => sels.filter(sel => Array.from(
+                        document.querySelectorAll(sel)).some(el => {
+                    const r = el.getBoundingClientRect();
+                    const st = getComputedStyle(el);
+                    return r.width > 0 && r.height > 0 &&
+                        st.visibility !== 'hidden' && st.display !== 'none';
+                }))""",
+                list(self.SEAT_POPUP_SPECIFIC + self.SEAT_POPUP_GENERIC),
+            ) or [])
+        except Exception:
+            return set()
+
+    def _new_seat_popup(self, page, baseline):
+        visible = self._visible_popup_selectors(page)
+        if visible & set(self.SEAT_POPUP_SPECIFIC):
+            return True
+        return bool((visible - set(baseline or ())) & set(self.SEAT_POPUP_GENERIC))
+
+    @staticmethod
+    def _validate_ok(data):
+        """validateseat.php success, tolerant of true / 1 / "true" / "ok"."""
+        value = data
+        if isinstance(data, dict):
+            for key in ("result", "status", "success"):
+                if key in data:
+                    value = data[key]
+                    break
+            else:
+                value = data.get("raw", "")
+        if value is True:
+            return True
+        if isinstance(value, bool) or value is None:
+            return False
+        if isinstance(value, (int, float)):
+            return value == 1
+        text = str(value).strip().strip('"').lower()
+        return text in ("true", "1", "ok", "success", "y", "yes")
+
     def click_seat_and_validate(self, page, seat):
-        """
-        Browser เป็นคน click และเว็บสร้าง validateseat.php เอง.
+        """Click one seat and wait for the site's own validateseat.php.
 
-        เพิ่ม Popup Guard:
-        - native alert/confirm
-        - HTML modal/popup
-        ถ้าเกิด popup หรือ validate fail จะส่ง reason กลับทันที.
+        Returns as soon as one of these happens:
+        - validateseat.php answers (success also waits for the DOM tick)
+        - a browser dialog or a *new* seat popup appears (seat taken)
+        - nothing at all within seat_validate_timeout_ms
+        A slow server under on-sale load is therefore waited for instead of
+        being treated as a failure, while a "seat not available" popup still
+        fails fast.
         """
-
         td = self._seat_locator(page, seat)
-
         if td.count() == 0:
-            return {
-                "ok": False,
-                "reason": "SEAT_LOCATOR_NOT_FOUND",
-                "data": None,
-            }
+            return {"ok": False, "reason": "SEAT_LOCATOR_NOT_FOUND", "data": None}
 
-        self.status(
-            f'👉 Click {seat["title"]} '
-            f'({seat["price"]:,} THB)'
-        )
+        self.status(f'👉 Click {seat["title"]} ({seat["price"]:,} THB)')
 
-        dialog_state = {
-            "fired": False,
-            "message": "",
-        }
+        baseline = self._visible_popup_selectors(page)
+        dialog_state = {"fired": False, "message": ""}
+        responses = []
 
         def on_dialog(dialog):
             dialog_state["fired"] = True
-
             try:
-                dialog_state["message"] = (
-                    dialog.message or ""
-                )
+                dialog_state["message"] = dialog.message or ""
             except Exception:
                 dialog_state["message"] = ""
-
-            self._last_dialog_message = (
-                dialog_state["message"]
-            )
-
-            self.status(
-                "⚠️ Seat Dialog: "
-                + (
-                    dialog_state["message"]
-                    or "Browser dialog"
-                )
-            )
-
+            self._last_dialog_message = dialog_state["message"]
+            self.status("⚠️ Seat Dialog: " + (dialog_state["message"] or "Browser dialog"))
             try:
                 dialog.dismiss()
             except Exception:
@@ -4220,207 +4303,104 @@ class ThaiTicketMajorBot:
                 except Exception:
                     pass
 
-        page.on(
-            "dialog",
-            on_dialog,
-        )
-
-        response = None
-
-        try:
-            with page.expect_response(
-                lambda response:
-                    "validateseat.php"
-                    in response.url.lower(),
-                timeout=1800,
-            ) as response_info:
-
-                self._click_seat_robust(
-                    page,
-                    seat,
-                )
-
-            response = response_info.value
-
-        except PlaywrightTimeoutError:
-            popup_message = (
-                self._dismiss_seat_popup_if_present(
-                    page
-                )
-            )
-
-            if (
-                dialog_state["fired"]
-                or popup_message
-            ):
-                page.wait_for_timeout(60)
-
-                return {
-                    "ok": False,
-                    "reason": "SEAT_POPUP",
-                    "data": {
-                        "message":
-                            dialog_state["message"]
-                            or popup_message
-                    },
-                }
-
-            if self._is_selected_in_dom(page, seat):
-                self.status(
-                    f'✅ {seat["title"]}: DOM Selected แม้ไม่จับ XHR ทัน'
-                )
-                return {
-                    "ok": True,
-                    "reason": "DOM_SELECTED_NO_XHR",
-                    "data": None,
-                }
-
-            self.status(
-                f'⚠️ {seat["title"]}: '
-                "ไม่พบ validateseat.php response"
-            )
-            return {
-                "ok": False,
-                "reason": "VALIDATE_TIMEOUT",
-                "data": None,
-            }
-
-        except Exception as ex:
-            popup_message = (
-                self._dismiss_seat_popup_if_present(
-                    page
-                )
-            )
-
-            if (
-                dialog_state["fired"]
-                or popup_message
-            ):
-                page.wait_for_timeout(60)
-
-                return {
-                    "ok": False,
-                    "reason": "SEAT_POPUP",
-                    "data": {
-                        "message":
-                            dialog_state["message"]
-                            or popup_message
-                    },
-                }
-
-            self.status(
-                f'⚠️ {seat["title"]}: '
-                f'Click error {ex}'
-            )
-
-            return {
-                "ok": False,
-                "reason": "CLICK_ERROR",
-                "data": None,
-            }
-
-        finally:
+        def on_response(response):
             try:
-                page.remove_listener(
-                    "dialog",
-                    on_dialog,
-                )
+                if "validateseat.php" in response.url.lower():
+                    responses.append(response)
             except Exception:
                 pass
 
-        # Popup อาจเกิดพร้อม/หลัง XHR
-        popup_message = (
-            self._dismiss_seat_popup_if_present(
-                page
-            )
-        )
-
-        if (
-            dialog_state["fired"]
-            or popup_message
-        ):
+        def popup_result():
+            message = self._dismiss_seat_popup_if_present(page, baseline)
             page.wait_for_timeout(60)
-
             return {
                 "ok": False,
                 "reason": "SEAT_POPUP",
-                "data": {
-                    "message":
-                        dialog_state["message"]
-                        or popup_message
-                },
+                "data": {"message": dialog_state["message"] or message or ""},
             }
 
+        page.on("dialog", on_dialog)
+        page.on("response", on_response)
         try:
-            data = response.json()
-        except Exception:
+            click_error = None
             try:
-                data = {
-                    "raw": response.text()
-                }
+                self._click_seat_robust(page, seat)
+            except Exception as ex:
+                click_error = ex
+
+            started = time.perf_counter()
+            timeout_s = self.seat_validate_timeout_ms / 1000.0
+            if click_error is not None:
+                timeout_s = min(timeout_s, 0.6)
+            next_popup_check = 0.0
+            while not responses and not dialog_state["fired"]:
+                elapsed = time.perf_counter() - started
+                if elapsed >= timeout_s:
+                    break
+                if elapsed >= next_popup_check:
+                    if self._new_seat_popup(page, baseline):
+                        return popup_result()
+                    next_popup_check = elapsed + 0.15
+                page.wait_for_timeout(30)
+
+            if dialog_state["fired"]:
+                return popup_result()
+
+            if not responses:
+                if self._new_seat_popup(page, baseline):
+                    return popup_result()
+                if self._is_selected_in_dom(page, seat):
+                    self.status(f'✅ {seat["title"]}: DOM Selected แม้ไม่จับ XHR ทัน')
+                    return {"ok": True, "reason": "DOM_SELECTED_NO_XHR", "data": None}
+                if click_error is not None:
+                    self.status(f'⚠️ {seat["title"]}: Click error {click_error}')
+                    return {"ok": False, "reason": "CLICK_ERROR", "data": None}
+                self.status(
+                    f'⚠️ {seat["title"]}: ไม่พบ validateseat.php response '
+                    f'ภายใน {self.seat_validate_timeout_ms / 1000:.0f}s'
+                )
+                return {"ok": False, "reason": "VALIDATE_TIMEOUT", "data": None}
+
+            response = responses[0]
+            try:
+                data = response.json()
             except Exception:
-                data = {}
+                try:
+                    data = {"raw": response.text()}
+                except Exception:
+                    data = {}
 
-        self.status(
-            f'📡 validateseat.php '
-            f'HTTP {response.status} → {data}'
-        )
+            self.status(f"📡 validateseat.php HTTP {response.status} → {data}")
 
-        result = bool(
-            isinstance(data, dict)
-            and data.get("result") is True
-        )
-
-        if not result:
-            message = ""
-
-            if isinstance(data, dict):
-                message = (
-                    data.get("message") or ""
+            if not self._validate_ok(data):
+                message = data.get("message", "") if isinstance(data, dict) else ""
+                self.status(
+                    f'❌ {seat["title"]} Validate ไม่ผ่าน' + (f": {message}" if message else "")
                 )
+                self._dismiss_seat_popup_if_present(page, baseline)
+                return {"ok": False, "reason": "SERVER_REJECTED", "data": data}
 
-            self.status(
-                f'❌ {seat["title"]} '
-                "Validate ไม่ผ่าน"
-                + (
-                    f": {message}"
-                    if message
-                    else ""
-                )
-            )
+            # Server accepted. The page marks the seat a moment later; wait
+            # for that instead of a fixed 25ms tick.
+            dom_deadline = time.perf_counter() + self.seat_dom_wait_ms / 1000.0
+            while True:
+                if self._is_selected_in_dom(page, seat):
+                    self.status(f'✅ {seat["title"]} Validate ผ่าน')
+                    return {"ok": True, "reason": "OK", "data": data}
+                if dialog_state["fired"] or self._new_seat_popup(page, baseline):
+                    return popup_result()
+                if time.perf_counter() >= dom_deadline:
+                    break
+                page.wait_for_timeout(40)
 
-            return {
-                "ok": False,
-                "reason": "SERVER_REJECTED",
-                "data": data,
-            }
-
-        page.wait_for_timeout(25)
-
-        if not self._is_selected_in_dom(
-            page,
-            seat,
-        ):
-            self.status(
-                f'⚠️ {seat["title"]}: '
-                "Server ผ่าน แต่ DOM ยังไม่ selected"
-            )
-
-            return {
-                "ok": False,
-                "reason": "DOM_NOT_SELECTED",
-                "data": data,
-            }
-
-        self.status(
-            f'✅ {seat["title"]} Validate ผ่าน'
-        )
-
-        return {
-            "ok": True,
-            "reason": "OK",
-            "data": data,
-        }
+            self.status(f'⚠️ {seat["title"]}: Server ผ่าน แต่ DOM ยังไม่ selected')
+            return {"ok": False, "reason": "DOM_NOT_SELECTED", "data": data}
+        finally:
+            for event, handler in (("dialog", on_dialog), ("response", on_response)):
+                try:
+                    page.remove_listener(event, handler)
+                except Exception:
+                    pass
 
     def deselect_seats(self, page, seats):
         """
@@ -4475,11 +4455,20 @@ class ThaiTicketMajorBot:
                 raise Exception("BOT_STOPPED")
 
             snapshot_started = time.perf_counter()
-            seats = self.snapshot_usable_seats(page, excluded_titles)
+            if scan_no == 1:
+                seats = self._wait_for_usable_seats(page, excluded_titles, quantity)
+            else:
+                seats = self.snapshot_usable_seats(page, excluded_titles)
             snapshot_done = time.perf_counter()
 
             if len(seats) < quantity:
-                self.status(f"⏭️ Zone {self.selected_zone}: Available {len(seats)} < Need {quantity}")
+                counts = getattr(self, "_last_seat_counts", {}) or {}
+                why = ""
+                if counts.get("price_skipped") and counts.get("usable", 0) < quantity:
+                    why = f" | ที่ว่างแต่ราคาไม่ตรง {counts['price_skipped']} ที่ (เช็คช่วงราคา)"
+                self.status(
+                    f"⏭️ Zone {self.selected_zone}: Available {len(seats)} < Need {quantity}{why}"
+                )
                 self._seat_failure_reason = "NOT_ENOUGH_SEATS"
                 self._request_zone_switch = True
                 return []

@@ -32,6 +32,7 @@ ROUTES = {
     ("event.thaiticketmajor.com", "/performance/queue-link.html"): "performance_queue_link.html",
     ("booking.thaiticketmajor.com", "/booking/3m/zones.php"): "booking_zones.html",
     ("booking.thaiticketmajor.com", "/booking/3m/zonemap.php"): "booking_zone_map.html",
+    ("booking.thaiticketmajor.com", "/booking/3m/seats.php"): "booking_seat_map.html",
     ("wait.thaiticketmajor.com", "/entry"): "waiting_room_entry.html",
     ("wait.thaiticketmajor.com", "/view"): "queue_view.html",
 }
@@ -49,6 +50,10 @@ class FakeSite:
         self.requests.append(request.url)
         fixture = ROUTES.get((parsed.hostname, parsed.path))
 
+        if parsed.path == "/booking/3m/validateseat.php":
+            self._validate(route, parsed)
+            return
+
         if fixture is None:
             route.abort()
             return
@@ -62,6 +67,24 @@ class FakeSite:
             content_type="text/html; charset=utf-8",
             body=(FIXTURES / fixture).read_text(encoding="utf-8"),
         )
+
+    def _validate(self, route, parsed):
+        """Fake validateseat.php: JSON result, optional delay and rejects."""
+        from urllib.parse import parse_qs
+
+        query = parse_qs(parsed.query)
+        seat = query.get("seat", [""])[0]
+        delay = self.delays.get(parsed.path, 0)
+        if delay:
+            time.sleep(delay)
+        referer = parse_qs(urlparse(route.request.headers.get("referer", "")).query)
+        taken = referer.get("taken", [""])[0].split(",")
+        ok = seat not in taken
+        if ok and referer.get("result", [""])[0] == "1":
+            body = '{"result":1}'
+        else:
+            body = '{"result":%s}' % ("true" if ok else "false")
+        route.fulfill(status=200, content_type="application/json", body=body)
 
     def count(self, fragment):
         return sum(1 for url in self.requests if fragment in url)
