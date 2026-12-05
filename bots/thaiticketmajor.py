@@ -768,13 +768,10 @@ class ThaiTicketMajorBot:
 
     def _enabled_round_count(self, page):
         """Clickable round buttons on a performance page (DOM only)."""
-        try:
-            return page.locator(
-                "#section-event-round .row.row-enable "
-                + self.ROUND_LINK_SELECTOR
-            ).count()
-        except Exception:
-            return 0
+        return sum(
+            len(block.get("links") or [])
+            for block in self._snapshot_round_blocks(page)
+        )
 
     def _select_round_with_retry(self, page, max_attempts=3):
         """
@@ -1646,11 +1643,107 @@ class ThaiTicketMajorBot:
     # PERFORMANCE PAGE ROUND ENTRY
     # ==========================================================
 
+    # Any round / queue button links to the booking zone page.
+    ROUND_ANCHOR_SELECTOR = (
+        'a[href*="/booking/3m/zones.php"][href*="query="]'
+    )
+
+    # Kept for compatibility with older code paths.
     ROUND_LINK_SELECTOR = (
         '.col-btn a.btn'
         '[href*="/booking/3m/zones.php"]'
         '[href*="query="]'
     )
+
+    # One round-trip for every round button on the page (critical path
+    # at on-sale time: see button -> read rounds -> click).
+    #
+    # Works with both layouts seen so far:
+    #   #section-event-round .event-detail-item .row.row-enable .col-btn a.btn
+    #   .box-event-list .body .row .col-btn span.btn-item span#btn-buy-N a.btn
+    # A row counts as closed when the site marks it (row-enable missing
+    # on a page that uses it, disabled/sold-out classes, disabled attr,
+    # pointer-events:none) or when it has no booking link at all.
+    _ROUNDS_SNAPSHOT_JS = """
+    (anchorSelector) => {
+        const text = el => ((el && (el.innerText || el.textContent)) || '').trim();
+        const all = Array.from(document.querySelectorAll(anchorSelector));
+        const sectionSel = '#section-event-round, .event-detail-item, .box-event-list';
+        const sections = Array.from(document.querySelectorAll(sectionSel));
+        const inSection = a => !sections.length || sections.some(s => s.contains(a));
+        const usesRowEnable = !!document.querySelector('.row-enable');
+        const closedRe = /(^|[\\s_-])(disabled?|inactive|sold-?out|closed|unavailable)([\\s_-]|$)/;
+
+        const blockOf = el =>
+            el.closest('.event-detail-item') ||
+            el.closest('.box-event-list') ||
+            el.closest('#section-event-round') ||
+            document.body;
+
+        const blocks = [];
+        const blockIndex = new Map();
+        const addBlock = el => {
+            const block = blockOf(el);
+            if (!blockIndex.has(block)) {
+                blockIndex.set(block, blocks.length);
+                blocks.push({text: text(block), links: [], closed: []});
+            }
+            return blockIndex.get(block);
+        };
+
+        const isClosed = a => {
+            const row = a.closest('.row');
+            const classes = [a, a.parentElement, a.parentElement && a.parentElement.parentElement, row]
+                .filter(Boolean)
+                .map(el => (el.className || '').toString().toLowerCase())
+                .join(' ');
+            if (closedRe.test(classes)) { return true; }
+            if (usesRowEnable && row && !row.classList.contains('row-enable')) { return true; }
+            if (a.hasAttribute('disabled') || a.getAttribute('aria-disabled') === 'true') { return true; }
+            const style = getComputedStyle(a);
+            if (style.pointerEvents === 'none') { return true; }
+            if (!a.getClientRects().length || style.visibility === 'hidden') { return null; }  // hidden duplicate
+            return false;
+        };
+
+        const openRows = new Set();
+
+        all.forEach((a, globalIndex) => {
+            if (!inSection(a)) { return; }
+            const closed = isClosed(a);
+            if (closed === null) { return; }
+            const row = a.closest('.row');
+            const label = row ? row.querySelector('.col-label') : null;
+            const show = a.querySelector('.item-show');
+            const b = addBlock(a);
+            if (closed) {
+                blocks[b].closed.push(text(row) || text(a));
+                return;
+            }
+            if (row) { openRows.add(row); }
+            blocks[b].links.push({
+                globalIndex,
+                href: a.getAttribute('href') || '',
+                time: text(show) || text(a),
+                date: text(label),
+            });
+        });
+
+        // Rows that show a round but have no booking link yet
+        document.querySelectorAll('.row').forEach(row => {
+            if (openRows.has(row) || !row.querySelector('.col-btn')) { return; }
+            if (row.querySelector(anchorSelector) && !closedRe.test((row.className || '').toLowerCase())
+                && !(usesRowEnable && !row.classList.contains('row-enable'))) { return; }
+            if (sections.length && !sections.some(s => s.contains(row))) { return; }
+            const t = text(row);
+            if (!t) { return; }
+            const b = addBlock(row);
+            if (!blocks[b].closed.includes(t)) { blocks[b].closed.push(t); }
+        });
+
+        return blocks;
+    }
+    """
 
     def take_pending_page(self):
         """Return (and clear) a tab opened by a round click, if any."""
@@ -1658,65 +1751,30 @@ class ThaiTicketMajorBot:
         self._pending_page = None
         return new_page
 
-    # One round-trip for the whole #section-event-round (critical path
-    # at on-sale time: see button -> read rounds -> click).
-    _ROUNDS_SNAPSHOT_JS = """
-    (blocks, linkSelector) => blocks.map(block => {
-        const text = el => ((el && (el.innerText || el.textContent)) || '').trim();
-        const rowOf = el => {
-            let node = el.parentElement;
-            while (node && node !== block) {
-                if (node.classList && node.classList.contains('row')) { return node; }
-                node = node.parentElement;
-            }
-            return null;
-        };
-        const links = Array.from(
-            block.querySelectorAll('.row.row-enable ' + linkSelector)
-        ).map((link, linkIndex) => {
-            const show = link.querySelector('.item-show');
-            const row = rowOf(link);
-            const label = row ? row.querySelector('.col-label') : null;
-            return {
-                linkIndex,
-                href: link.getAttribute('href') || '',
-                time: text(show) || text(link),
-                date: text(label),
-            };
-        });
-        const closed = Array.from(block.querySelectorAll('.row:not(.row-enable)'))
-            .filter(row => row.querySelector('.col-btn'))
-            .map(row => text(row))
-            .filter(Boolean);
-        return {text: text(block), links, closed};
-    })
-    """
+    def _snapshot_round_blocks(self, page):
+        try:
+            return page.evaluate(
+                self._ROUNDS_SNAPSHOT_JS,
+                self.ROUND_ANCHOR_SELECTOR,
+            ) or []
+        except Exception:
+            return []
 
     def _read_performance_rounds(self, page):
         """
-        Read every round of #section-event-round, across ALL event blocks,
-        in a single browser round-trip.
+        Read every round button on the performance page in a single
+        browser round-trip.
 
         Returns (enabled, closed):
-          enabled: clickable rounds (.row.row-enable) with element/href
-          closed:  rows that exist but are not enabled yet / sold out
+          enabled: clickable rounds with element/href
+          closed:  rounds shown but not open yet / sold out
         """
-        blocks_locator = page.locator(
-            "#section-event-round .event-detail-item"
-        )
-
-        try:
-            blocks = blocks_locator.evaluate_all(
-                self._ROUNDS_SNAPSHOT_JS,
-                self.ROUND_LINK_SELECTOR,
-            ) or []
-        except Exception:
-            blocks = []
+        anchors = page.locator(self.ROUND_ANCHOR_SELECTOR)
 
         enabled = []
         closed = []
 
-        for block_index, block in enumerate(blocks):
+        for block_index, block in enumerate(self._snapshot_round_blocks(page)):
             block_text = block.get("text") or ""
 
             for link in block.get("links") or []:
@@ -1733,11 +1791,7 @@ class ThaiTicketMajorBot:
 
                 enabled.append(
                     {
-                        "element": (
-                            blocks_locator.nth(block_index)
-                            .locator(".row.row-enable " + self.ROUND_LINK_SELECTOR)
-                            .nth(link["linkIndex"])
-                        ),
+                        "element": anchors.nth(link["globalIndex"]),
                         "href": href,
                         "query": query_match.group(1),
                         "value": rd_match.group(1) if rd_match else "",
@@ -2547,12 +2601,7 @@ class ThaiTicketMajorBot:
                 "/performance/" in current_url
                 or "/concert/" in current_url
             ):
-                enabled_rounds = page.locator(
-                    "#section-event-round .row.row-enable "
-                    + self.ROUND_LINK_SELECTOR
-                ).count()
-
-                if enabled_rounds == 0:
+                if self._enabled_round_count(page) == 0:
                     return TTMState.WAIT_SALE
         except Exception:
             pass

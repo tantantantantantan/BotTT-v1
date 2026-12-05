@@ -333,3 +333,69 @@ def test_round_button_enabled_by_js_is_seen_without_reload(site, make_bot):
 
     assert opened is True
     assert site.count("/performance/presale.html") == 1
+
+
+# ----------------------------------------------------------------------
+# Layout seen on the live site: .box-event-list .body .row (no row-enable)
+# ----------------------------------------------------------------------
+
+LIVE = "https://www.thaiticketmajor.com/concert/live-layout.html"
+
+
+def test_live_layout_rounds_are_found(site, make_bot):
+    site.page.goto(LIVE)
+    bot = make_bot()
+
+    enabled, closed = bot._read_performance_rounds(site.page)
+
+    assert [r["value"] for r in enabled] == ["81741", "81742"]
+    assert enabled[0]["date"] == "วันเสาร์ที่ 5 ธันวาคม 2569"
+    assert any("3 ธันวาคม" in c["text"] for c in closed)
+    assert bot._enabled_round_count(site.page) == 2
+
+
+def test_live_layout_auto_clicks_earliest_open_round(site, make_bot):
+    site.page.goto(LIVE)
+    bot = make_bot()
+
+    assert bot.handle_performance_page(site.page) is True
+    assert "rdId=81741" in site.page.url
+
+
+def test_live_layout_requested_date(site, make_bot):
+    site.page.goto(LIVE)
+    bot = make_bot(show_round="6 ธันวาคม")
+
+    assert bot.handle_performance_page(site.page) is True
+    assert "rdId=81742" in site.page.url
+
+
+def test_live_layout_closed_round_requested_waits(site, make_bot):
+    site.page.goto(LIVE)
+    bot = make_bot(show_round="3 ธันวาคม")
+
+    assert bot.handle_performance_page(site.page) is True
+    assert site.count("zones.php") == 0  # did not click another date
+
+
+def test_live_layout_presale_is_wait_sale(site, make_bot):
+    site.page.goto(LIVE + "?closed=1")
+    bot = make_bot()
+
+    assert bot._enabled_round_count(site.page) == 0
+    assert bot.detect_state(site.page) == "WAIT_SALE"
+
+
+def test_live_layout_buttons_turning_red_are_seen_without_reload(site, make_bot):
+    site.page.goto(LIVE + "?closed=1&openAfter=600")
+    bot = make_bot()
+
+    started = __import__("time").time()
+    opened = bot._sleep_with_countdown(
+        5, lambda left: "wait",
+        until=lambda: bot._enabled_round_count(site.page) > 0,
+    )
+
+    assert opened is True
+    assert __import__("time").time() - started < 2
+    assert site.count("live-layout.html") == 1

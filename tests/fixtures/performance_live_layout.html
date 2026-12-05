@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sanitized performance page (box-event-list layout)</title>
+<style>
+  .btn { display:inline-block; padding:5px 30px; border-radius:50px; color:#fff; background:#e00; }
+  .btn.btn-disabled { background:#999; pointer-events:none; }
+</style></head>
+<body>
+<!-- Sanitized fixture modelled on the element path seen in the owner's
+     DevTools screenshot: .box-event-list .body .row .col-btn
+     span.btn-item span#btn-buy-N a.btn[data-button][data-require-login].
+     Values are invented; it is not a capture of the live site. -->
+<div class="event-detail">
+ <div class="box-event-list">
+  <div class="head"><div class="col-label">วันที่แสดง</div><div class="col-btn">เวลา</div></div>
+  <div class="body">
+    <div class="row">
+      <div class="col-label">วันพฤหัสบดีที่ 3 ธันวาคม 2569</div>
+      <div class="col-btn"><span class="btn-item"><span id="btn-buy-9123">
+        <a data-button="9123" data-require-login="1" class="btn btn-disabled"
+           href="https://booking.thaiticketmajor.com/booking/3m/zones.php?query=540&rdId=81740">19:00</a>
+      </span></span></div>
+    </div>
+    <div class="row">
+      <div class="col-label">วันเสาร์ที่ 5 ธันวาคม 2569</div>
+      <div class="col-btn"><span class="btn-item"><span id="btn-buy-9124">
+        <a data-button="9124" data-require-login="1" class="btn"
+           href="https://booking.thaiticketmajor.com/booking/3m/zones.php?query=540&rdId=81741">19:00</a>
+      </span></span></div>
+    </div>
+    <div class="row">
+      <div class="col-label">วันอาทิตย์ที่ 6 ธันวาคม 2569</div>
+      <div class="col-btn"><span class="btn-item"><span id="btn-buy-9125">
+        <a data-button="9125" data-require-login="1" class="btn"
+           href="https://booking.thaiticketmajor.com/booking/3m/zones.php?query=540&rdId=81742">19:00</a>
+      </span></span></div>
+    </div>
+  </div>
+ </div>
+</div>
+<script>
+  // ?closed=1 renders every button grey; ?openAfter=ms turns them red later
+  var params = new URLSearchParams(location.search);
+  if (params.get('closed') === '1') {
+    document.querySelectorAll('a.btn').forEach(function (a) { a.classList.add('btn-disabled'); });
+    var openAfter = parseInt(params.get('openAfter') || '0', 10);
+    if (openAfter) {
+      setTimeout(function () {
+        document.querySelectorAll('a.btn').forEach(function (a, i) {
+          if (i > 0) { a.classList.remove('btn-disabled'); }
+        });
+      }, openAfter);
+    }
+  }
+</script>
+</body></html>

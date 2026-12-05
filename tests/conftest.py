@@ -28,6 +28,7 @@ from bots.thaiticketmajor import ThaiTicketMajorBot  # noqa: E402
 ROUTES = {
     ("event.thaiticketmajor.com", "/performance/multi.html"): "performance_multi_block.html",
     ("event.thaiticketmajor.com", "/performance/presale.html"): "performance_presale.html",
+    ("www.thaiticketmajor.com", "/concert/live-layout.html"): "performance_live_layout.html",
     ("event.thaiticketmajor.com", "/performance/queue-link.html"): "performance_queue_link.html",
     ("booking.thaiticketmajor.com", "/booking/3m/zones.php"): "booking_zones.html",
     ("booking.thaiticketmajor.com", "/booking/3m/zonemap.php"): "booking_zone_map.html",
