@@ -80,3 +80,16 @@ Reproduced offline with `tests/fixtures/booking_seat_map.html` (`tests/test_seat
 | Response `{"result":1}` / `"true"` | treated as rejected | accepted |
 
 The snapshot log now shows `Available N (ทั้งหมด T, ไม่ว่าง B, ราคาไม่ตรง P)` and the zone-switch line shows the reason.
+
+## Auto-recovery in the zone / seat stage
+
+Errors while picking a zone or seats (zone map not coming back, a zone page
+that will not open, a seat map that breaks) no longer stop the bot. It logs
+`♻️ เกิดปัญหา … / กู้คืนอัตโนมัติครั้งที่ N`, skips that zone for the current
+cycle, waits a short back-off (0.5 s × attempts, max 5 s), returns to the zone
+map URL of the same booking session and keeps scanning until STOP.
+
+Still stops on purpose: login failure, round selection errors (so it never
+books a different round than requested), a zone priority that matches no zone,
+and anything after seats are held (confirmation step). A queue page is never
+reloaded.

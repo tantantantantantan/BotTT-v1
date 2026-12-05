@@ -383,6 +383,10 @@ class ThaiTicketMajorBot:
         self.seat_validate_timeout_ms = 8000
         self.seat_dom_wait_ms = 2000
         self.seat_render_wait_ms = 2500
+        # auto-recovery of zone/seat-stage errors (see _recover_booking_page)
+        self._stage = None
+        self._zone_map_url = ""
+        self._recoveries = 0
 
     # ==========================================================
     # MAIN
@@ -431,357 +435,371 @@ class ThaiTicketMajorBot:
                 zone_done = False
 
                 while not self.should_stop():
+                    try:
+                        self._stage = None
 
-                    # ==================================================
-                    # ROUND LINK OPENED A NEW TAB -> FOLLOW IT
-                    # ==================================================
-                    new_page = self.take_pending_page()
 
-                    if new_page is not None:
-                        page = new_page
-                        last_state = None
+                        # ==================================================
+                        # ROUND LINK OPENED A NEW TAB -> FOLLOW IT
+                        # ==================================================
+                        new_page = self.take_pending_page()
 
-                        try:
-                            page.bring_to_front()
-                        except Exception:
-                            pass
+                        if new_page is not None:
+                            page = new_page
+                            last_state = None
 
-                    # ==================================================
-                    # PRE-SALE WAIT / PRE-LOGIN
-                    # ==================================================
-                    if any(
-                        token in (page.url or "").lower()
-                        for token in (
-                            "/performance/",
-                            "/concert/",
-                        )
-                    ):
-                        self.wait_for_sale_if_needed(page)
+                            try:
+                                page.bring_to_front()
+                            except Exception:
+                                pass
 
-                    # ==================================================
-                    # PERFORMANCE PAGE ENTRY (รอบขายทั่วไป)
-                    # ==================================================
-                    if any(
-                        token in (page.url or "").lower()
-                        for token in (
-                            "/performance/",
-                            "/concert/",
-                        )
-                    ):
-                        handled = self.handle_performance_page(page)
+                        # ==================================================
+                        # PRE-SALE WAIT / PRE-LOGIN
+                        # ==================================================
+                        if any(
+                            token in (page.url or "").lower()
+                            for token in (
+                                "/performance/",
+                                "/concert/",
+                            )
+                        ):
+                            self.wait_for_sale_if_needed(page)
 
-                        if handled:
+                        # ==================================================
+                        # PERFORMANCE PAGE ENTRY (รอบขายทั่วไป)
+                        # ==================================================
+                        if any(
+                            token in (page.url or "").lower()
+                            for token in (
+                                "/performance/",
+                                "/concert/",
+                            )
+                        ):
+                            handled = self.handle_performance_page(page)
+
+                            if handled:
+                                last_state = None
+                                page.wait_for_timeout(80)
+                                continue
+
+                        # ==================================================
+                        # DIRECT BOOKING ENTRY
+                        # ==================================================
+                        self.handle_direct_booking_entry(page)
+
+                        # ==================================================
+                        # CONDITIONS / TERMS PAGE
+                        # ==================================================
+                        if (
+                            "verify_condition.php"
+                            in (page.url or "").lower()
+                        ):
+                            self.handle_verify_condition(page)
                             last_state = None
                             page.wait_for_timeout(80)
                             continue
 
-                    # ==================================================
-                    # DIRECT BOOKING ENTRY
-                    # ==================================================
-                    self.handle_direct_booking_entry(page)
+                        # ==================================================
+                        # ROUND MUST RUN BEFORE ZONE
+                        #
+                        # บางหน้า TTM มี Zone Map แสดงพร้อมกับ #rdId และ
+                        # dropdown อาจมี value ถูกเลือกไว้แล้ว ทำให้
+                        # detect_state() เดิมมองเป็น ZONE และข้าม Round
+                        # ==================================================
 
-                    # ==================================================
-                    # CONDITIONS / TERMS PAGE
-                    # ==================================================
-                    if (
-                        "verify_condition.php"
-                        in (page.url or "").lower()
-                    ):
-                        self.handle_verify_condition(page)
-                        last_state = None
-                        page.wait_for_timeout(80)
-                        continue
+                        if not round_done:
+                            has_round_dropdown = False
 
-                    # ==================================================
-                    # ROUND MUST RUN BEFORE ZONE
-                    #
-                    # บางหน้า TTM มี Zone Map แสดงพร้อมกับ #rdId และ
-                    # dropdown อาจมี value ถูกเลือกไว้แล้ว ทำให้
-                    # detect_state() เดิมมองเป็น ZONE และข้าม Round
-                    # ==================================================
+                            try:
+                                round_select = page.locator("select#rdId").first
 
-                    if not round_done:
-                        has_round_dropdown = False
+                                if round_select.count() > 0:
+                                    valid_options = round_select.locator(
+                                        'option[value]:not([value=""])'
+                                    )
+                                    has_round_dropdown = (
+                                        valid_options.count() > 0
+                                    )
 
+                            except Exception as ex:
+                                self.status(
+                                    f"⚠️ Round pre-check: {ex}"
+                                )
+
+                            if has_round_dropdown:
+                                self.status(
+                                    "🎭 พบ Round Dropdown → เลือกรอบก่อน Zone"
+                                )
+
+                                # round_done only after the site confirmed
+                                # the round (URL rdId / zone map loaded).
+                                # Errors (round not found / disabled) stop
+                                # the bot instead of booking another round.
+                                round_done = self._select_round_with_retry(
+                                    page
+                                )
+                                last_state = None
+                                page.wait_for_timeout(150)
+                                continue
+
+                        # Direct queue landing is valid:
+                        # some events redirect from round button straight to wait.thaiticketmajor.com
                         try:
-                            round_select = page.locator("select#rdId").first
+                            current_url = (page.url or "").lower()
 
-                            if round_select.count() > 0:
-                                valid_options = round_select.locator(
-                                    'option[value]:not([value=""])'
+                            if (
+                                "wait.thaiticketmajor.com" in current_url
+                                and "/view" in current_url
+                            ):
+                                self._attach_queue_status_monitor(page)
+                                self.status(
+                                    "🎟️ อยู่หน้า Queue โดยตรงหลังเลือกรอบ"
                                 )
-                                has_round_dropdown = (
-                                    valid_options.count() > 0
-                                )
+                        except Exception:
+                            pass
 
-                        except Exception as ex:
-                            self.status(
-                                f"⚠️ Round pre-check: {ex}"
-                            )
+                        state = self.detect_state(page)
 
-                        if has_round_dropdown:
-                            self.status(
-                                "🎭 พบ Round Dropdown → เลือกรอบก่อน Zone"
-                            )
+                        if state != last_state:
+                            self.status("────────────────────────────")
+                            self.status(f"🔎 State = {state}")
+                            last_state = state
 
-                            # round_done only after the site confirmed
-                            # the round (URL rdId / zone map loaded).
-                            # Errors (round not found / disabled) stop
-                            # the bot instead of booking another round.
-                            round_done = self._select_round_with_retry(
-                                page
-                            )
-                            last_state = None
+                        if state == TTMState.LOGIN:
+                            self.status("⚠️ พบหน้า Login")
+                            self.check_login(page)
+                            page.wait_for_timeout(100)
+                            continue
+
+                        if state == TTMState.ROUND:
+                            # Also after a queue redirect back to a booking
+                            # page with an empty dropdown.
+                            round_done = self._select_round_with_retry(page)
+                            zone_done = False
                             page.wait_for_timeout(150)
                             continue
 
-                    # Direct queue landing is valid:
-                    # some events redirect from round button straight to wait.thaiticketmajor.com
-                    try:
-                        current_url = (page.url or "").lower()
+                        if state == TTMState.WAIT_SALE:
+                            # "State = WAIT_SALE" is already logged once;
+                            # the repeating part goes to the progress line.
+                            self.progress("⏰ ยังไม่เปิดขาย")
 
-                        if (
-                            "wait.thaiticketmajor.com" in current_url
-                            and "/view" in current_url
-                        ):
-                            self._attach_queue_status_monitor(page)
-                            self.status(
-                                "🎟️ อยู่หน้า Queue โดยตรงหลังเลือกรอบ"
-                            )
-                    except Exception:
-                        pass
-
-                    state = self.detect_state(page)
-
-                    if state != last_state:
-                        self.status("────────────────────────────")
-                        self.status(f"🔎 State = {state}")
-                        last_state = state
-
-                    if state == TTMState.LOGIN:
-                        self.status("⚠️ พบหน้า Login")
-                        self.check_login(page)
-                        page.wait_for_timeout(100)
-                        continue
-
-                    if state == TTMState.ROUND:
-                        # Also after a queue redirect back to a booking
-                        # page with an empty dropdown.
-                        round_done = self._select_round_with_retry(page)
-                        zone_done = False
-                        page.wait_for_timeout(150)
-                        continue
-
-                    if state == TTMState.WAIT_SALE:
-                        # "State = WAIT_SALE" is already logged once;
-                        # the repeating part goes to the progress line.
-                        self.progress("⏰ ยังไม่เปิดขาย")
-
-                        # fallback กรณีอ่าน sale datetime ไม่ได้:
-                        # refresh เฉพาะหน้า Performance/Concert
-                        current_url = (page.url or "").lower()
-
-                        if (
-                            "/performance/" in current_url
-                            or "/concert/" in current_url
-                        ):
-                            if self._sleep_with_countdown(
-                                self.presale_refresh_seconds,
-                                until=lambda: (
-                                    self._enabled_round_count(page) > 0
-                                ),
-                                message_fn=lambda left: (
-                                    "⏰ ยังไม่เปิดขาย | Refresh หน้า "
-                                    f"Performance ใน {int(left) + 1}s"
-                                ),
-                            ):
-                                # Button appeared without reload
-                                continue
-
-                            if self._queue_detected(page):
-                                self.status(
-                                    "🎟️ พบ Queue → หยุด Refresh"
-                                )
-                                continue
-
-                            try:
-                                page.reload(
-                                    wait_until="domcontentloaded",
-                                    timeout=20000,
-                                )
-                            except Exception:
-                                pass
-                        else:
-                            time.sleep(2)
-
-                        continue
-
-                    if state == TTMState.QUEUE_ENTRY:
-                        self.status(
-                            "🎫 พบหน้า Waiting Room Entry"
-                        )
-
-                        joined = self.handle_waiting_room_entry(
-                            page
-                        )
-
-                        if joined:
-                            self.status(
-                                "🛑 ปิด Auto Refresh ระหว่าง Waiting Room/Queue"
-                            )
-                            last_state = None
-
-                        page.wait_for_timeout(250)
-                        continue
-
-                    if state == TTMState.IN_QUEUE:
-                        self._attach_queue_status_monitor(page)
-
-                        self._log_throttled(
-                            "in-queue",
-                            "⏳ อยู่ใน Queue — ไม่ Refresh หน้า",
-                            every=60,
-                        )
-
-                        if self._visitor_presence_visible(page):
-                            now_ts = time.time()
+                            # fallback กรณีอ่าน sale datetime ไม่ได้:
+                            # refresh เฉพาะหน้า Performance/Concert
+                            current_url = (page.url or "").lower()
 
                             if (
-                                now_ts - self._queue_last_log_time
-                                >= 8
+                                "/performance/" in current_url
+                                or "/concert/" in current_url
                             ):
-                                self._queue_last_log_time = now_ts
-                                self.progress(
-                                    "🔔 Still here? กรุณากด "
-                                    "\"Yes, I'm here\" บน Browser"
-                                )
-                                self._log_throttled(
-                                    "still-here",
-                                    "🔔 Still here? กรุณากด "
-                                    "\"Yes, I'm here\" บน Browser",
-                                    every=60,
-                                )
+                                if self._sleep_with_countdown(
+                                    self.presale_refresh_seconds,
+                                    until=lambda: (
+                                        self._enabled_round_count(page) > 0
+                                    ),
+                                    message_fn=lambda left: (
+                                        "⏰ ยังไม่เปิดขาย | Refresh หน้า "
+                                        f"Performance ใน {int(left) + 1}s"
+                                    ),
+                                ):
+                                    # Button appeared without reload
+                                    continue
 
-                        before_queue_url = page.url
+                                if self._queue_detected(page):
+                                    self.status(
+                                        "🎟️ พบ Queue → หยุด Refresh"
+                                    )
+                                    continue
 
-                        page.wait_for_timeout(500)
+                                try:
+                                    page.reload(
+                                        wait_until="domcontentloaded",
+                                        timeout=20000,
+                                    )
+                                except Exception:
+                                    pass
+                            else:
+                                time.sleep(2)
 
-                        current_url = page.url
-
-                        if (
-                            current_url != before_queue_url
-                            and "wait.thaiticketmajor.com"
-                            not in current_url.lower()
-                        ):
-                            self.status(
-                                "🚪 Queue ปล่อยเข้าแล้ว"
-                            )
-                            self.status(
-                                f"🌐 {current_url}"
-                            )
-
-                            last_state = None
                             continue
 
-                        continue
-
-                    if state == TTMState.ZONE and not zone_done:
-                        # handle_zone already waited for the seat map;
-                        # no extra fixed delay on the critical path.
-                        zone_done = self.handle_zone(page)
-
-                        if not zone_done and self._advance_round(page):
-                            # next date/time in the booking dropdown
-                            last_state = None
-
-                        continue
-
-                    if state == TTMState.SEAT:
-                        selected = self.select_seats_hybrid(page, self.quantity)
-
-                        # --------------------------------------------------
-                        # FAST ZONE FAILOVER
-                        # ถ้า Seat แรกของ Zone นี้โดน reject / popup /
-                        # click ไม่ผ่าน ให้กลับ Zone Map แล้วลอง Zone ถัดไปทันที
-                        # --------------------------------------------------
-                        if (
-                            len(selected) != self.quantity
-                            and self._request_zone_switch
-                        ):
+                        if state == TTMState.QUEUE_ENTRY:
                             self.status(
-                                f"⚡ Zone {self.selected_zone} จองไม่ได้ "
-                                f"({self._seat_failure_reason or 'ไม่ทราบสาเหตุ'}) "
-                                "→ เปลี่ยน Zone"
+                                "🎫 พบหน้า Waiting Room Entry"
                             )
 
-                            switched = self.return_to_zone_map(page)
+                            joined = self.handle_waiting_room_entry(
+                                page
+                            )
 
-                            if switched:
-                                zone_done = False
+                            if joined:
+                                self.status(
+                                    "🛑 ปิด Auto Refresh ระหว่าง Waiting Room/Queue"
+                                )
                                 last_state = None
-                                self._request_zone_switch = False
-                                page.wait_for_timeout(50)
+
+                            page.wait_for_timeout(250)
+                            continue
+
+                        if state == TTMState.IN_QUEUE:
+                            self._attach_queue_status_monitor(page)
+
+                            self._log_throttled(
+                                "in-queue",
+                                "⏳ อยู่ใน Queue — ไม่ Refresh หน้า",
+                                every=60,
+                            )
+
+                            if self._visitor_presence_visible(page):
+                                now_ts = time.time()
+
+                                if (
+                                    now_ts - self._queue_last_log_time
+                                    >= 8
+                                ):
+                                    self._queue_last_log_time = now_ts
+                                    self.progress(
+                                        "🔔 Still here? กรุณากด "
+                                        "\"Yes, I'm here\" บน Browser"
+                                    )
+                                    self._log_throttled(
+                                        "still-here",
+                                        "🔔 Still here? กรุณากด "
+                                        "\"Yes, I'm here\" บน Browser",
+                                        every=60,
+                                    )
+
+                            before_queue_url = page.url
+
+                            page.wait_for_timeout(500)
+
+                            current_url = page.url
+
+                            if (
+                                current_url != before_queue_url
+                                and "wait.thaiticketmajor.com"
+                                not in current_url.lower()
+                            ):
+                                self.status(
+                                    "🚪 Queue ปล่อยเข้าแล้ว"
+                                )
+                                self.status(
+                                    f"🌐 {current_url}"
+                                )
+
+                                last_state = None
                                 continue
 
-                            self.status(
-                                "⚠️ กลับ Zone Map ไม่สำเร็จ "
-                                "→ หยุดเพื่อป้องกันเลือกผิด Event/Zone"
-                            )
+                            continue
 
-                        if len(selected) != self.quantity:
-                            raise Exception(
-                                f"เลือกที่นั่งไม่ครบ {len(selected)}/{self.quantity}"
-                                + (
-                                    f" | {self._seat_failure_reason}"
-                                    if self._seat_failure_reason
-                                    else ""
+                        if state == TTMState.ZONE and not zone_done:
+                            self._stage = TTMState.ZONE
+                            # handle_zone already waited for the seat map;
+                            # no extra fixed delay on the critical path.
+                            zone_done = self.handle_zone(page)
+
+                            if not zone_done and self._advance_round(page):
+                                # next date/time in the booking dropdown
+                                last_state = None
+
+                            continue
+
+                        if state == TTMState.SEAT:
+                            self._stage = TTMState.SEAT
+                            selected = self.select_seats_hybrid(page, self.quantity)
+
+                            # --------------------------------------------------
+                            # FAST ZONE FAILOVER
+                            # ถ้า Seat แรกของ Zone นี้โดน reject / popup /
+                            # click ไม่ผ่าน ให้กลับ Zone Map แล้วลอง Zone ถัดไปทันที
+                            # --------------------------------------------------
+                            if (
+                                len(selected) != self.quantity
+                                and self._request_zone_switch
+                            ):
+                                self.status(
+                                    f"⚡ Zone {self.selected_zone} จองไม่ได้ "
+                                    f"({self._seat_failure_reason or 'ไม่ทราบสาเหตุ'}) "
+                                    "→ เปลี่ยน Zone"
                                 )
-                            )
 
-                        self.selected_seats = selected
+                                switched = self.return_to_zone_map(page)
 
-                        self.status(
-                            f"✅ เลือกและ Validate ที่นั่งครบ {self.quantity} ที่"
-                        )
+                                if switched:
+                                    zone_done = False
+                                    last_state = None
+                                    self._request_zone_switch = False
+                                    page.wait_for_timeout(50)
+                                    continue
 
-                        for seat in self.selected_seats:
+                                self.status(
+                                    "⚠️ กลับ Zone Map ไม่สำเร็จ "
+                                    "→ หยุดเพื่อป้องกันเลือกผิด Event/Zone"
+                                )
+
+                            if len(selected) != self.quantity:
+                                raise Exception(
+                                    f"เลือกที่นั่งไม่ครบ {len(selected)}/{self.quantity}"
+                                    + (
+                                        f" | {self._seat_failure_reason}"
+                                        if self._seat_failure_reason
+                                        else ""
+                                    )
+                                )
+
+                            self.selected_seats = selected
+                            self._recoveries = 0
+
                             self.status(
-                                f'🪑 {seat["title"]} | {seat["price"]:,} THB'
+                                f"✅ เลือกและ Validate ที่นั่งครบ {self.quantity} ที่"
                             )
 
-                        # กดยืนยันที่นั่ง และหยุดก่อน payment
-                        confirm_result = self.confirm_seats_hybrid(page)
+                            for seat in self.selected_seats:
+                                self.status(
+                                    f'🪑 {seat["title"]} | {seat["price"]:,} THB'
+                                )
 
-                        self.status("")
-                        self.status("================================")
-                        self.status("✅ SEAT CONFIRM COMPLETE")
-                        self.status("================================")
+                            # กดยืนยันที่นั่ง และหยุดก่อน payment
+                            # Seats are held now: never auto-reload from here on.
+                            self._stage = "CONFIRM"
+                            confirm_result = self.confirm_seats_hybrid(page)
 
-                        if self.selected_round:
+                            self.status("")
+                            self.status("================================")
+                            self.status("✅ SEAT CONFIRM COMPLETE")
+                            self.status("================================")
+
+                            if self.selected_round:
+                                self.status(
+                                    f'🎭 Round: {self.selected_round["text"]}'
+                                )
+
+                            if self.selected_zone:
+                                self.status(f"🎟️ Zone: {self.selected_zone}")
+
+                            for seat in self.selected_seats:
+                                self.status(f'🪑 Seat: {seat["title"]}')
+
                             self.status(
-                                f'🎭 Round: {self.selected_round["text"]}'
+                                f"📡 bookingseats.php result: {confirm_result}"
                             )
+                            self.status("🛑 STOP BEFORE PAYMENT")
+                            self.status("❗ ไม่มี Automation ชำระเงิน")
+                            self.status("👤 Browser เปิดค้างไว้ให้ตรวจสอบ")
 
-                        if self.selected_zone:
-                            self.status(f"🎟️ Zone: {self.selected_zone}")
+                            # เปิด browser ค้างไว้จนผู้ใช้กด STOP
+                            while not self.should_stop():
+                                time.sleep(0.5)
 
-                        for seat in self.selected_seats:
-                            self.status(f'🪑 Seat: {seat["title"]}')
+                            break
 
-                        self.status(
-                            f"📡 bookingseats.php result: {confirm_result}"
-                        )
-                        self.status("🛑 STOP BEFORE PAYMENT")
-                        self.status("❗ ไม่มี Automation ชำระเงิน")
-                        self.status("👤 Browser เปิดค้างไว้ให้ตรวจสอบ")
-
-                        # เปิด browser ค้างไว้จนผู้ใช้กด STOP
-                        while not self.should_stop():
-                            time.sleep(0.5)
-
-                        break
-
-                    time.sleep(0.12)
+                        time.sleep(0.12)
+                    except Exception as loop_ex:
+                        if str(loop_ex) == "BOT_STOPPED" or not self._is_recoverable(loop_ex):
+                            raise
+                        page = self._recover_booking_page(browser, page, loop_ex)
+                        zone_done = False
+                        last_state = None
 
             except Exception as ex:
                 if str(ex) != "BOT_STOPPED":
@@ -3443,6 +3461,9 @@ class ThaiTicketMajorBot:
         if not zones:
             raise Exception("ไม่พบ Zone ใน Image Map")
 
+        # remembered so a failed zone/seat step can come back here
+        self._zone_map_url = page.url
+
         available_names = [
             self._normalize_zone_name(zone["name"]) for zone in zones
         ]
@@ -3869,6 +3890,113 @@ class ThaiTicketMajorBot:
             page.wait_for_timeout(40)
 
         return message or "SEAT_NOT_AVAILABLE_POPUP"
+
+    # ==========================================================
+    # AUTO-RECOVERY (zone / seat stage)
+    # ==========================================================
+
+    # Errors that are a setting/config problem: reloading cannot fix them.
+    NON_RECOVERABLE_MESSAGES = (
+        "ไม่มี Zone Candidate ตาม Priority",
+        "ชื่อ Zone ไม่ถูกต้อง",
+    )
+    MAX_RECOVERY_WAIT_S = 5.0
+
+    def _is_recoverable(self, ex):
+        """Only zone/seat-stage errors are retried.
+
+        Round selection, login and the seat confirmation step still stop
+        the bot, so it never books another round or reloads away seats it
+        is already holding.
+        """
+        if self._stage not in (TTMState.ZONE, TTMState.SEAT):
+            return False
+        message = str(ex)
+        return not any(m in message for m in self.NON_RECOVERABLE_MESSAGES)
+
+    def _recover_booking_page(self, browser, page, ex):
+        """Bring the tab back to the zone map and keep scanning.
+
+        Never reloads a queue page: if the site sent us to the queue the
+        main loop's IN_QUEUE handling takes over as usual.
+        """
+        self._recoveries += 1
+        failed_stage = self._stage
+        self._stage = None
+        self.status("────────────────────────────")
+        self.status(f"♻️ เกิดปัญหา ({failed_stage}): {str(ex)[:200]}")
+        self.status(f"♻️ กู้คืนอัตโนมัติครั้งที่ {self._recoveries} → กลับหน้า Zone แล้ววนต่อ")
+
+        # a zone that broke the flow is skipped in this cycle
+        if self.selected_zone:
+            self._attempted_zones.add(self._normalize_zone_name(self.selected_zone))
+        self._request_zone_switch = False
+
+        try:
+            if page is None or page.is_closed():
+                page = self.find_ttm_page(browser)
+                if page is None:
+                    raise Exception("BOT_STOPPED_NO_TAB")
+        except Exception as find_ex:
+            if str(find_ex) == "BOT_STOPPED_NO_TAB":
+                raise Exception("ไม่พบ Tab ThaiTicketMajor หลังเกิดปัญหา")
+
+        # short back-off so a struggling site is not hammered
+        wait_s = min(0.5 * self._recoveries, self.MAX_RECOVERY_WAIT_S)
+        self._sleep_with_countdown(
+            wait_s,
+            lambda left: f"♻️ กู้คืนใน {left:.1f}s",
+        )
+
+        try:
+            self._dismiss_seat_popup_if_present(page)
+        except Exception:
+            pass
+
+        if self._queue_detected(page):
+            self.status("🎟️ อยู่ในคิว → รอคิวต่อ (ไม่ refresh)")
+            return page
+
+        # 1) still on / back to the zone map already?
+        try:
+            if page.locator('map area[onclick*="selectzone"]').count() > 0:
+                self.status("✅ อยู่หน้า Zone Map แล้ว")
+                return page
+        except Exception:
+            pass
+
+        # 2) remembered zone-map URL of this booking session
+        if self._zone_map_url:
+            try:
+                page.goto(self._zone_map_url, wait_until="domcontentloaded", timeout=30000)
+            except Exception as nav_ex:
+                self.status(f"⚠️ เปิดหน้า Zone ใหม่ไม่สำเร็จ: {str(nav_ex)[:120]}")
+        else:
+            # 3) browser history, then reload
+            try:
+                page.go_back(wait_until="domcontentloaded", timeout=8000)
+            except Exception:
+                try:
+                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                except Exception:
+                    pass
+
+        for _ in range(100):
+            if self.should_stop():
+                raise Exception("BOT_STOPPED")
+            try:
+                if self._queue_detected(page):
+                    self.status("🎟️ ถูกส่งเข้าคิว → รอคิวต่อ")
+                    return page
+                if page.locator('map area[onclick*="selectzone"]').count() > 0:
+                    self.status("✅ กลับหน้า Zone Map สำเร็จ → วนต่อ")
+                    return page
+            except Exception:
+                pass
+            page.wait_for_timeout(100)
+
+        self.status("⚠️ ยังไม่เห็นหน้า Zone → ให้ลูปหลักตรวจหน้าปัจจุบันต่อ")
+        return page
 
     def return_to_zone_map(self, page):
         """
