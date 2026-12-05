@@ -1,7 +1,6 @@
 import json
 import re
 import time
-from collections import Counter
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 from urllib.parse import urlparse
