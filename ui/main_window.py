@@ -186,8 +186,14 @@ class MainWindow(QMainWindow):
         self.quantity.setSuffix(" ใบ")
 
         self.show_round = QLineEdit()
+        self.show_round.setToolTip(
+            "ว่าง: ลองทุกรอบที่เปิด เรียงตามวัน\n"
+            "หลายรอบคั่นด้วย , : ลองตามลำดับ เช่น 6 ธ.ค., 5 ธ.ค. 19:00\n"
+            "ใส่ AUTO ท้ายสุด: ถ้ารอบที่ระบุไม่ได้ ให้ลองรอบอื่นต่อ\n"
+            "ถ้ารอบหนึ่งที่นั่งหมดทุกโซน บอทจะเปลี่ยนไปรอบถัดไปในหน้าจองเอง"
+        )
         self.show_round.setPlaceholderText(
-            "ว่าง = AUTO  เช่น 18:00 หรือ 16 ส.ค. 20:00"
+            "ว่าง = ไล่ทุกรอบตามวัน  เช่น 6 ธ.ค., 5 ธ.ค., AUTO"
         )
 
         self.ticket_type = QLineEdit()
@@ -247,7 +253,7 @@ class MainWindow(QMainWindow):
 
         help_label = QLabel(
             "Zone ใช้ , คั่นตามลำดับความสำคัญ  •  ราคา 0 = ไม่จำกัด  •  "
-            "รอบว่าง = AUTO  •  Queue Entry = T-60 นาที  •  "
+            "รอบ: คั่นด้วย , เพื่อไล่ทีละวัน  •  Queue Entry = T-60 นาที  •  "
             "CAPTCHA / ชำระเงิน ทำเองบน Browser"
         )
         help_label.setWordWrap(True)

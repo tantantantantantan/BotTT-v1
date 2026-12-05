@@ -21,6 +21,37 @@ _TIME_RE = re.compile(
     r"(?<![\d.:/])(\d{1,2})\s*[:.]\s*(\d{2})(?![\d]|[.:/]\d)"
 )
 
+_MONTH_SHORT = {
+    "มกราคม": "ม.ค.", "กุมภาพันธ์": "ก.พ.", "มีนาคม": "มี.ค.",
+    "เมษายน": "เม.ย.", "พฤษภาคม": "พ.ค.", "มิถุนายน": "มิ.ย.",
+    "กรกฎาคม": "ก.ค.", "สิงหาคม": "ส.ค.", "กันยายน": "ก.ย.",
+    "ตุลาคม": "ต.ค.", "พฤศจิกายน": "พ.ย.", "ธันวาคม": "ธ.ค.",
+    "january": "jan", "february": "feb", "march": "mar",
+    "april": "apr", "june": "jun", "july": "jul", "august": "aug",
+    "september": "sep", "october": "oct", "november": "nov",
+    "december": "dec",
+}
+
+AUTO_TOKENS = ("AUTO", "*", "ANY")
+
+
+def split_round_priority(value):
+    """
+    "6 ธ.ค., 5 ธ.ค. 19:00, AUTO" -> ["6 ธ.ค.", "5 ธ.ค. 19:00", "AUTO"]
+    Empty / "AUTO" alone -> [] (meaning: every open round, by date).
+    """
+    parts = [
+        part.strip()
+        for part in re.split(r"[,，;|]", str(value or ""))
+        if part.strip()
+    ]
+
+    if not parts or (len(parts) == 1 and parts[0].upper() in AUTO_TOKENS):
+        return []
+
+    return parts
+
+
 _PLACEHOLDER_RE = re.compile(
     r"^[\s\-–—=*]*(เลือก|กรุณา|please|select|choose)",
     flags=re.I,
@@ -35,6 +66,11 @@ def normalize_round_text(value):
     - drop the Thai "น." or "hrs" suffix after a time
     """
     text = str(value or "").lower()
+
+    # Full month names -> short form, so "5 ธันวาคม" matches "5 ธ.ค."
+    for full, short in _MONTH_SHORT.items():
+        text = text.replace(full, short)
+
     text = _TIME_RE.sub(
         lambda m: f"{int(m.group(1))}:{m.group(2)}",
         text,
@@ -329,6 +365,7 @@ class ThaiTicketMajorBot:
         # Round click may open a new tab; run() switches to it
         self._pending_page = None
         self._round_attempts = 0
+        self._tried_rounds = set()
 
         # Waiting room join: one click at a time, throttled logs
         self._last_join_click_time = 0.0
@@ -648,6 +685,11 @@ class ThaiTicketMajorBot:
                         # handle_zone already waited for the seat map;
                         # no extra fixed delay on the critical path.
                         zone_done = self.handle_zone(page)
+
+                        if not zone_done and self._advance_round(page):
+                            # next date/time in the booking dropdown
+                            last_state = None
+
                         continue
 
                     if state == TTMState.SEAT:
@@ -2073,6 +2115,57 @@ class ThaiTicketMajorBot:
         self.status(f"🌐 {page.url}")
         return True
 
+    def _pick_performance_round(self, page, pool, rounds, closed):
+        """
+        Pick the round to click from the priority list (show_round).
+
+        Empty / AUTO: first open round in page order (day by day).
+        "A, B, C":    first of A, B, C that is open now. "AUTO" in the
+                      list means "then any other open round".
+        None of them open but some exist closed: wait + reload ("WAITING").
+        """
+        queries = split_round_priority(self.show_round)
+
+        if not queries:
+            return pool[0]
+
+        self.status("📋 ลำดับรอบ: " + " → ".join(queries))
+
+        for query in queries:
+            if query.upper() in AUTO_TOKENS:
+                return pool[0]
+
+            matches = match_rounds(query, pool)
+
+            if not matches and pool is not rounds:
+                matches = match_rounds(query, rounds)
+
+            if matches:
+                if len(matches) > 1:
+                    self.status(
+                        f"⚠️ '{query}' ตรงหลายรอบ ({len(matches)}) "
+                        "→ เลือกรอบแรก ระบุวันที่เพิ่มเพื่อความแม่นยำ"
+                    )
+                return matches[0]
+
+            if match_rounds(query, closed):
+                self.status(f"⏭️ รอบ {query} ยังไม่เปิด/เต็ม → ดูรอบถัดไป")
+
+        if any(match_rounds(q, closed) for q in queries):
+            self._log_throttled(
+                "round-not-open",
+                f"⏰ รอบที่เลือก ({', '.join(queries)}) ยังไม่เปิดให้กด "
+                f"→ รอ {self.onsale_refresh_seconds}s แล้ว Refresh",
+                every=10,
+            )
+            self._wait_or_reload_performance(page)
+            return "WAITING"
+
+        available = ", ".join(item["text"] or item["value"] for item in pool)
+        raise Exception(
+            f"ไม่พบรอบการแสดง {self.show_round} | รอบที่กดได้: {available}"
+        )
+
     def handle_performance_page(self, page):
         """
         Performance / On-sale handler v2.2
@@ -2157,42 +2250,10 @@ class ThaiTicketMajorBot:
         # SELECT ROUND
         # ==========================================================
 
-        requested = (self.show_round or "").strip() or "AUTO"
-        target = None
+        target = self._pick_performance_round(page, pool, rounds, closed)
 
-        if requested.upper() != "AUTO":
-            matches = match_rounds(requested, pool)
-
-            if not matches and pool is not rounds:
-                matches = match_rounds(requested, rounds)
-
-            if not matches:
-                if match_rounds(requested, closed):
-                    self._log_throttled(
-                        "round-not-open",
-                        f"⏰ รอบ {requested} ยังไม่เปิดให้กด "
-                        f"→ รอ {self.onsale_refresh_seconds}s แล้ว Refresh",
-                        every=10,
-                    )
-                    self._wait_or_reload_performance(page)
-                    return True
-
-                available = ", ".join(
-                    item["text"] or item["value"] for item in pool
-                )
-                raise Exception(
-                    f"ไม่พบรอบการแสดง {requested} | "
-                    f"รอบที่กดได้: {available}"
-                )
-
-            if len(matches) > 1:
-                self.status(
-                    f"⚠️ '{requested}' ตรงหลายรอบ "
-                    f"({len(matches)}) → เลือกรอบแรก "
-                    "ระบุวันที่เพิ่มเพื่อความแม่นยำ"
-                )
-
-            target = matches[0]
+        if target == "WAITING":
+            return True
 
         if target is None:
             target = pool[0]
@@ -2732,9 +2793,44 @@ class ThaiTicketMajorBot:
         match = re.search(r"[?&]rdId=([^&#]+)", url or "", flags=re.I)
         return match.group(1) if match else ""
 
-    def _choose_dropdown_round(self, page, rounds):
+    def _dropdown_round_order(self, rounds):
+        """
+        Candidate rounds in the booking dropdown, in priority order.
+        Empty / AUTO: every enabled round in dropdown order (by date).
+        """
         enabled = [r for r in rounds if not r["disabled"]]
-        requested = (self.show_round or "").strip() or "AUTO"
+        queries = split_round_priority(self.show_round)
+
+        if not queries:
+            return enabled
+
+        order = []
+
+        for query in queries:
+            if query.upper() in AUTO_TOKENS:
+                candidates = enabled
+            else:
+                candidates = [
+                    r for r in match_rounds(query, rounds)
+                    if not r["disabled"]
+                ]
+
+            for item in candidates:
+                if item not in order:
+                    order.append(item)
+
+        return order
+
+    def _choose_dropdown_round(self, page, rounds, target_value=None):
+        enabled = [r for r in rounds if not r["disabled"]]
+
+        # 0) Explicit switch (round failover)
+        if target_value:
+            target = next(
+                (r for r in enabled if r["value"] == target_value), None
+            )
+            if target is not None:
+                return target
 
         # 1) Round already chosen on the performance page (rdId link).
         #    Previously AUTO overrode it with the first dropdown option.
@@ -2750,32 +2846,29 @@ class ThaiTicketMajorBot:
                 self.status("ℹ️ ใช้รอบที่เลือกจากหน้า Performance")
                 return target
 
-        # 2) Explicit show_round
-        if requested.upper() != "AUTO":
-            matches = match_rounds(requested, rounds)
+        queries = split_round_priority(self.show_round)
+        order = self._dropdown_round_order(rounds)
 
-            if not matches:
+        # 2) Explicit priority list
+        if queries:
+            if not order:
+                found = any(match_rounds(q, rounds) for q in queries)
+
+                if found:
+                    raise Exception(
+                        f"รอบการแสดง {self.show_round} ถูกปิด/เต็ม (disabled)"
+                    )
+
                 available = ", ".join(r["text"] for r in enabled)
                 raise Exception(
-                    f"ไม่พบรอบการแสดง {requested} | "
+                    f"ไม่พบรอบการแสดง {self.show_round} | "
                     f"รอบที่เลือกได้: {available}"
                 )
 
-            open_matches = [r for r in matches if not r["disabled"]]
-
-            if not open_matches:
-                raise Exception(
-                    f"รอบการแสดง {requested} ถูกปิด/เต็ม (disabled) "
-                    f"| {matches[0]['text']}"
-                )
-
-            if len(open_matches) > 1:
-                self.status(
-                    f"⚠️ '{requested}' ตรงหลายรอบ "
-                    f"({len(open_matches)}) → เลือกรอบแรก"
-                )
-
-            return open_matches[0]
+            self.status(
+                "📋 ลำดับรอบ: " + " → ".join(r["text"] for r in order)
+            )
+            return order[0]
 
         if not enabled:
             raise Exception("ทุกรอบการแสดงถูกปิด/เต็ม (disabled)")
@@ -2794,6 +2887,58 @@ class ThaiTicketMajorBot:
 
         return enabled[0]
 
+    def _advance_round(self, page):
+        """
+        Every zone of the current round failed: switch to the next round
+        in priority order through the booking dropdown (stays in the
+        booking session, no new queue). Returns True when switched.
+        """
+        rounds = self.read_show_rounds(page)
+
+        if not rounds:
+            return False
+
+        order = self._dropdown_round_order(rounds)
+
+        if len(order) <= 1:
+            return False
+
+        try:
+            current = (
+                page.locator("select#rdId").first.input_value() or ""
+            ).strip()
+        except Exception:
+            current = ""
+
+        if current:
+            self._tried_rounds.add(current)
+
+        nxt = next(
+            (r for r in order if r["value"] not in self._tried_rounds),
+            None,
+        )
+
+        if nxt is None:
+            self.status("🔁 ลองครบทุกรอบแล้ว → เริ่มวนรอบแรกใหม่")
+            self._tried_rounds = {current} if current else set()
+            nxt = next(
+                (r for r in order if r["value"] != current), None
+            )
+
+        if nxt is None:
+            return False
+
+        self.status(
+            f"➡️ รอบนี้ไม่มีที่นั่งที่ใช้ได้ → เปลี่ยนเป็นรอบ {nxt['text']}"
+        )
+
+        if self.select_show_round(page, target_value=nxt["value"]):
+            self._tried_rounds.add(nxt["value"])
+            self._attempted_zones.clear()
+            return True
+
+        return False
+
     def _round_page_ready(self, page, value):
         """Zone map / seats loaded for the round currently in the dropdown."""
         try:
@@ -2810,7 +2955,7 @@ class ThaiTicketMajorBot:
         except Exception:
             return False
 
-    def select_show_round(self, page):
+    def select_show_round(self, page, target_value=None):
         """
         Select the round in the booking page dropdown (select#rdId) and
         confirm that the site actually loaded it.
@@ -2830,7 +2975,7 @@ class ThaiTicketMajorBot:
             flag = " [ปิด]" if item["disabled"] else ""
             self.status(f'• {item["value"]} | {item["text"]}{flag}')
 
-        target = self._choose_dropdown_round(page, rounds)
+        target = self._choose_dropdown_round(page, rounds, target_value)
 
         self.status(f'🎯 เลือกรอบ: {target["text"]}')
 
@@ -2849,6 +2994,7 @@ class ThaiTicketMajorBot:
             or self._round_page_ready(page, target["value"])
         ):
             self.selected_round = target
+            self._tried_rounds.add(target["value"])
             self.status(
                 f"✅ รอบนี้ถูกโหลดอยู่แล้ว | value={target['value']}"
             )
@@ -2909,6 +3055,7 @@ class ThaiTicketMajorBot:
 
         if confirmed:
             self.selected_round = target
+            self._tried_rounds.add(target["value"])
             self.status(
                 f"✅ เลือกรอบการแสดงสำเร็จ | value={target['value']}"
             )

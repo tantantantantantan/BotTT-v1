@@ -422,3 +422,83 @@ def test_parse_show_date():
     assert parse_show_date("วันพฤหัสบดีที่ 3 ธันวาคม 2569") == _dt.date(2026, 12, 3)
     assert parse_show_date("ส. 16 ส.ค. 2569 18:00") == _dt.date(2026, 8, 16)
     assert parse_show_date("18:00") is None
+
+
+# ----------------------------------------------------------------------
+# Round priority list ("ไล่ดูทีละวัน") and round failover
+# ----------------------------------------------------------------------
+
+def test_full_and_short_thai_month_match():
+    rounds = [{"value": "1", "text": "วันเสาร์ที่ 5 ธันวาคม 2569 19:00"}]
+    assert match_rounds("5 ธ.ค.", rounds)
+    assert match_rounds("5 ธันวาคม 19:00", rounds)
+    assert not match_rounds("6 ธ.ค.", rounds)
+
+
+def test_split_round_priority():
+    from bots.thaiticketmajor import split_round_priority
+
+    assert split_round_priority("") == []
+    assert split_round_priority("AUTO") == []
+    assert split_round_priority("6 ธ.ค., 5 ธ.ค. 19:00 ,AUTO") == [
+        "6 ธ.ค.", "5 ธ.ค. 19:00", "AUTO",
+    ]
+
+
+def test_priority_list_skips_closed_day_and_takes_next(site, make_bot):
+    site.page.goto(LIVE)
+    bot = make_bot(show_round="3 ธันวาคม, 6 ธ.ค.")
+
+    assert bot.handle_performance_page(site.page) is True
+    assert "rdId=81742" in site.page.url
+
+
+def test_priority_list_then_auto(site, make_bot):
+    site.page.goto(LIVE)
+    bot = make_bot(show_round="3 ธ.ค., AUTO")
+
+    assert bot.handle_performance_page(site.page) is True
+    assert "rdId=81741" in site.page.url
+
+
+def test_dropdown_order_auto_is_every_open_round():
+    from bots.thaiticketmajor import ThaiTicketMajorBot
+
+    bot = ThaiTicketMajorBot(event_url="", quantity=1, status_callback=lambda m: None)
+    rounds = [
+        {"value": "1001", "text": "ส. 16 ส.ค. 2569 18:00", "disabled": False},
+        {"value": "1002", "text": "ส. 16 ส.ค. 2569 20:00", "disabled": False},
+        {"value": "1003", "text": "อา. 17 ส.ค. 2569 18:00", "disabled": True},
+    ]
+    assert [r["value"] for r in bot._dropdown_round_order(rounds)] == ["1001", "1002"]
+
+    bot.show_round = "20:00, 18:00"
+    assert [r["value"] for r in bot._dropdown_round_order(rounds)] == ["1002", "1001"]
+
+
+def test_round_failover_when_every_zone_fails(site, make_bot):
+    # booking_zones.html: zone A1 never opens a seat map
+    site.page.goto(BOOKING + "&rdId=1001")
+    bot = make_bot()
+    bot.zone_seat_wait_ms = 300
+
+    assert bot.select_show_round(site.page) is True
+    assert bot.handle_zone(site.page) is False
+
+    assert bot._advance_round(site.page) is True
+    assert "rdId=1002" in site.page.url
+
+    # after the last open round it starts again from the first
+    assert bot.handle_zone(site.page) is False
+    assert bot._advance_round(site.page) is True
+    assert "rdId=1001" in site.page.url
+
+
+def test_single_round_has_no_failover(site, make_bot):
+    site.page.goto(BOOKING + "&rdId=1002")
+    bot = make_bot(show_round="20:00")
+    bot.zone_seat_wait_ms = 300
+
+    assert bot.select_show_round(site.page) is True
+    assert bot._advance_round(site.page) is False
+    assert "rdId=1002" in site.page.url
