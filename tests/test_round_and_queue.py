@@ -399,3 +399,26 @@ def test_live_layout_buttons_turning_red_are_seen_without_reload(site, make_bot)
     assert opened is True
     assert __import__("time").time() - started < 2
     assert site.count("live-layout.html") == 1
+
+
+def test_past_show_date_is_skipped_when_button_is_only_grey(site, make_bot):
+    import datetime as _dt
+
+    site.page.goto(LIVE + "?greyOnly=1")
+    bot = make_bot()
+    bot._today = lambda: _dt.date(2026, 12, 4)
+
+    enabled, closed = bot._read_performance_rounds(site.page)
+
+    assert [r["value"] for r in enabled] == ["81741", "81742"]
+    assert bot.handle_performance_page(site.page) is True
+    assert "rdId=81741" in site.page.url
+
+
+def test_parse_show_date():
+    import datetime as _dt
+    from bots.thaiticketmajor import parse_show_date
+
+    assert parse_show_date("วันพฤหัสบดีที่ 3 ธันวาคม 2569") == _dt.date(2026, 12, 3)
+    assert parse_show_date("ส. 16 ส.ค. 2569 18:00") == _dt.date(2026, 8, 16)
+    assert parse_show_date("18:00") is None

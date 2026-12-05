@@ -10,25 +10,27 @@
      span.btn-item span#btn-buy-N a.btn[data-button][data-require-login].
      Values are invented; it is not a capture of the live site. -->
 <div class="event-detail">
+<section id="section-event-round" class="section"><div class="body">
+<div class="event-detail-item">
  <div class="box-event-list">
   <div class="head"><div class="col-label">วันที่แสดง</div><div class="col-btn">เวลา</div></div>
   <div class="body">
     <div class="row">
-      <div class="col-label">วันพฤหัสบดีที่ 3 ธันวาคม 2569</div>
+      <div class="col-label"><div class="date">วันพฤหัสบดีที่ 3 ธันวาคม 2569</div></div>
       <div class="col-btn"><span class="btn-item"><span id="btn-buy-9123">
         <a data-button="9123" data-require-login="1" class="btn btn-disabled"
            href="https://booking.thaiticketmajor.com/booking/3m/zones.php?query=540&rdId=81740">19:00</a>
       </span></span></div>
     </div>
     <div class="row">
-      <div class="col-label">วันเสาร์ที่ 5 ธันวาคม 2569</div>
+      <div class="col-label"><div class="date">วันเสาร์ที่ 5 ธันวาคม 2569</div></div>
       <div class="col-btn"><span class="btn-item"><span id="btn-buy-9124">
         <a data-button="9124" data-require-login="1" class="btn"
            href="https://booking.thaiticketmajor.com/booking/3m/zones.php?query=540&rdId=81741">19:00</a>
       </span></span></div>
     </div>
     <div class="row">
-      <div class="col-label">วันอาทิตย์ที่ 6 ธันวาคม 2569</div>
+      <div class="col-label"><div class="date">วันอาทิตย์ที่ 6 ธันวาคม 2569</div></div>
       <div class="col-btn"><span class="btn-item"><span id="btn-buy-9125">
         <a data-button="9125" data-require-login="1" class="btn"
            href="https://booking.thaiticketmajor.com/booking/3m/zones.php?query=540&rdId=81742">19:00</a>
@@ -37,9 +39,17 @@
   </div>
  </div>
 </div>
+</div></section>
+</div>
 <script>
   // ?closed=1 renders every button grey; ?openAfter=ms turns them red later
   var params = new URLSearchParams(location.search);
+  // ?greyOnly=1: the past round is grey by colour only, no class marker
+  if (params.get('greyOnly') === '1') {
+    var first = document.querySelector('a.btn');
+    first.classList.remove('btn-disabled');
+    first.style.background = '#999';
+  }
   if (params.get('closed') === '1') {
     document.querySelectorAll('a.btn').forEach(function (a) { a.classList.add('btn-disabled'); });
     var openAfter = parseInt(params.get('openAfter') || '0', 10);

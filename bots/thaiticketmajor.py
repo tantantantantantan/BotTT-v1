@@ -115,6 +115,51 @@ def is_placeholder_option(value, text):
     return bool(_PLACEHOLDER_RE.match(str(text or "")))
 
 
+_MONTHS = {
+    "มกราคม": 1, "กุมภาพันธ์": 2, "มีนาคม": 3, "เมษายน": 4,
+    "พฤษภาคม": 5, "มิถุนายน": 6, "กรกฎาคม": 7, "สิงหาคม": 8,
+    "กันยายน": 9, "ตุลาคม": 10, "พฤศจิกายน": 11, "ธันวาคม": 12,
+    "ม.ค.": 1, "ก.พ.": 2, "มี.ค.": 3, "เม.ย.": 4, "พ.ค.": 5, "มิ.ย.": 6,
+    "ก.ค.": 7, "ส.ค.": 8, "ก.ย.": 9, "ต.ค.": 10, "พ.ย.": 11, "ธ.ค.": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+_DATE_RE = re.compile(
+    r"(\d{1,2})\s*("
+    + "|".join(
+        re.escape(name)
+        for name in sorted(_MONTHS, key=len, reverse=True)
+    )
+    + r")[a-z]*\.?\s*(\d{4})",
+    flags=re.I,
+)
+
+
+def parse_show_date(text):
+    """
+    Show date from round text such as "วันพฤหัสบดีที่ 3 ธันวาคม 2569",
+    "ส. 16 ส.ค. 2569" or "16 Aug 2026". Buddhist years are converted.
+    Returns datetime.date or None.
+    """
+    match = _DATE_RE.search(str(text or ""))
+
+    if not match:
+        return None
+
+    day = int(match.group(1))
+    month = _MONTHS.get(match.group(2).lower()) or _MONTHS.get(match.group(2))
+    year = int(match.group(3))
+
+    if year >= 2400:
+        year -= 543
+
+    try:
+        return datetime(year, month, day).date()
+    except Exception:
+        return None
+
+
 class TTMState:
     LOGIN = "LOGIN"
     WAIT_SALE = "WAIT_SALE"
@@ -768,10 +813,8 @@ class ThaiTicketMajorBot:
 
     def _enabled_round_count(self, page):
         """Clickable round buttons on a performance page (DOM only)."""
-        return sum(
-            len(block.get("links") or [])
-            for block in self._snapshot_round_blocks(page)
-        )
+        enabled, _ = self._read_performance_rounds(page)
+        return len(enabled)
 
     def _select_round_with_retry(self, page, max_attempts=3):
         """
@@ -1812,7 +1855,41 @@ class ThaiTicketMajorBot:
                     }
                 )
 
-        return enabled, closed
+        return self._drop_past_rounds(enabled, closed)
+
+    def _today(self):
+        return datetime.now().date()
+
+    def _drop_past_rounds(self, enabled, closed):
+        """
+        A show date that already passed is never bookable, even when the
+        site only greys its button with colour. Drop such rounds, but only
+        when at least one current round remains (so a date that fails to
+        parse, or a page of only past dates, never hides everything).
+        """
+        today = self._today()
+        current = []
+        past = []
+
+        for item in enabled:
+            show_date = parse_show_date(item["text"])
+
+            if show_date is not None and show_date < today:
+                past.append(item)
+            else:
+                current.append(item)
+
+        if not past or not current:
+            return enabled, closed
+
+        return current, closed + [
+            {
+                "value": "",
+                "text": item["text"],
+                "block_index": item["block_index"],
+            }
+            for item in past
+        ]
 
     def _wait_or_reload_performance(self, page):
         """Requested round is visible but not open yet: wait, then reload."""
