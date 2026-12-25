@@ -27,7 +27,7 @@ CLIP = Product(
     id="AIClipMaker",
     name="AI Clip Maker",
     label="สร้างคลิป AI",
-    version="1.1.0",
+    version="1.2.0",
     exe="AIClipMaker",
     license_file="license_clip.json",
 )

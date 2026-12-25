@@ -19,6 +19,7 @@ from license.license_manager import LicenseManager, LicenseResult  # noqa: E402
 from ui.license_dialog import LicenseDialog  # noqa: E402
 
 app = QApplication([])
+app.setStyle("Fusion")
 for family in ("Segoe UI", "Tahoma", "Leelawadee UI"):
     QFont.insertSubstitutions(family, ["Loma"])
 providers.refresh_prices = lambda *_: False

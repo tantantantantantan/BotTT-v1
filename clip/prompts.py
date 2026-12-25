@@ -50,7 +50,7 @@ TEMPLATES = [
 ]
 
 
-def build(index, name="", detail=""):
+def build(index, name="", detail="", picture=False):
     text = TEMPLATES[index][1]
     detail = " ".join(detail.split())
     if detail:
@@ -60,4 +60,6 @@ def build(index, name="", detail=""):
     # Plain replacement, so braces typed by the customer are harmless.
     text = text.replace("{name}", "\0").replace("{detail}", detail)
     text = text.replace("\0", " ".join(name.split()) or DEFAULT_NAME)
+    if picture and text:
+        text += " Keep the product exactly as it looks in the picture."
     return " ".join(text.split())

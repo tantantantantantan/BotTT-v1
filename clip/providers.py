@@ -102,8 +102,8 @@ class Provider:
             raise requests.HTTPError(f"HTTP {code}", response=response)
         if code >= 300:
             detail = _message(data)
-            if "API key not valid" in detail:  # Google answers 400 here
-                code, detail = 401, ""
+            if code == 401 or "API key not valid" in detail:
+                code, detail = 401, ""  # Google answers 400 for a bad key
             text = {
                 401: "API Key ไม่ถูกต้องหรือหมดอายุ",
                 402: self.no_money,
@@ -383,6 +383,15 @@ class GoogleProvider(Provider):
 SERVICES = {
     "free": FreeProvider, "paid": PaidProvider, "google": GoogleProvider,
 }
+
+
+def key_service(key):
+    """Which service a key belongs to, or "" when its shape does not tell."""
+    if key.startswith("sk-or-"):
+        return "paid"
+    if key.startswith(("AIza", "AQ.")):
+        return "google"
+    return ""
 
 
 def _wait(seconds, stopped):

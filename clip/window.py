@@ -2,9 +2,27 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import (
+    QMimeData,
+    QObject,
+    QPoint,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QImage,
+    QImageReader,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -21,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from clip import prompts, providers
+from clip import product_link, prompts, providers
 from clip.secret_store import Settings
 from config.products import CLIP
 
@@ -44,12 +62,28 @@ KEY_HINTS = {
 }
 
 
+class ComboBox(QComboBox):
+    """Draws its own arrow: a styled one is ugly or missing on Windows."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#42526f"), 2))
+        x, y = self.width() - 17, self.height() // 2
+        painter.drawPolyline(
+            [QPoint(x - 4, y - 2), QPoint(x, y + 2), QPoint(x + 4, y - 2)]
+        )
+        painter.end()
+
+
 class Signals(QObject):
     progress = Signal(str)
     done = Signal(str)
     failed = Signal(str, bool)  # message, job can still be collected
     stopped = Signal()
     prices = Signal()
+    product = Signal(str, str, bytes)  # link, name, picture
 
 
 class ClipWindow(QMainWindow):
@@ -64,6 +98,7 @@ class ClipWindow(QMainWindow):
         self.last_clip = None
         self.auto_prompt = ""
         self.key_slot = ""
+        self.link = ""
 
         self.signals = Signals()
         self.signals.progress.connect(self._show_info)
@@ -71,6 +106,10 @@ class ClipWindow(QMainWindow):
         self.signals.failed.connect(self._on_failed)
         self.signals.stopped.connect(self._on_stopped)
         self.signals.prices.connect(self._update_cost)
+        self.signals.product.connect(self._on_product)
+        self.link_timer = QTimer(self, singleShot=True, interval=400)
+        self.link_timer.timeout.connect(self._read_link)
+        self.setAcceptDrops(True)
 
         self.setWindowTitle(f"{CLIP.name} v{CLIP.version}")
         self.resize(980, 800)
@@ -125,7 +164,7 @@ class ClipWindow(QMainWindow):
             switch.addWidget(button)
         self.free_button.clicked.connect(lambda: self._set_mode("free"))
         self.paid_button.clicked.connect(lambda: self._set_mode("paid"))
-        self.model_box = QComboBox()
+        self.model_box = ComboBox()
         for model in providers.PAID_MODELS:
             self.model_box.addItem(model.label, model.id)
         saved = self.model_box.findData(self.settings.get("model"))
@@ -154,20 +193,20 @@ class ClipWindow(QMainWindow):
 
         # What the clip is about
         card = self._card(root)
-        self.template_box = QComboBox()
+        self.template_box = ComboBox()
         self.template_box.addItems([label for label, _ in prompts.TEMPLATES])
         self.template_box.currentIndexChanged.connect(self._apply_template)
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("เช่น vitamin C serum, glass bottle")
+        self.name_edit.setPlaceholderText("พิมพ์ชื่อ หรือวางลิงก์สินค้า")
         self.detail_edit = QLineEdit()
         self.detail_edit.setPlaceholderText(
             "เช่น orange liquid, fresh orange slices around it"
         )
-        self.name_edit.textChanged.connect(self._sync_prompt)
+        self.name_edit.textChanged.connect(self._name_changed)
         self.detail_edit.textChanged.connect(self._sync_prompt)
         for column, (label, widget) in enumerate((
             ("แบบคลิป", self.template_box),
-            ("ชื่อสินค้าหรือเรื่อง", self.name_edit),
+            ("ชื่อสินค้า หรือลิงก์สินค้า", self.name_edit),
             ("จุดเด่นหรือรายละเอียด", self.detail_edit),
         )):
             card.addWidget(QLabel(label), 0, column)
@@ -199,7 +238,7 @@ class ClipWindow(QMainWindow):
             ratios.addWidget(button)
         if self.ratio_group.checkedId() < 0:
             self.ratio_group.button(0).setChecked(True)
-        self.seconds_box = QComboBox()
+        self.seconds_box = ComboBox()
         self.seconds_box.addItem("10 วินาที", 10)
         self.seconds_box.addItem("5 วินาที", 5)
         self.seconds_box.currentIndexChanged.connect(self._update_cost)
@@ -207,6 +246,8 @@ class ClipWindow(QMainWindow):
         self.sound_box.setChecked(True)
         self.image_button = QPushButton("เลือกรูปสินค้า (ไม่บังคับ)")
         self.image_button.clicked.connect(self._choose_image)
+        self.paste_button = QPushButton("วางรูปที่คัดลอก")
+        self.paste_button.clicked.connect(self.paste_image)
         self.image_clear = QPushButton("เอารูปออก")
         self.image_clear.clicked.connect(lambda: self.set_image(""))
         self.image_view = QLabel()
@@ -218,7 +259,9 @@ class ClipWindow(QMainWindow):
         card.addWidget(self.seconds_box, 1, 1)
         card.addWidget(self.sound_box, 1, 2)
         pictures = QHBoxLayout()
+        pictures.setSpacing(8)
         pictures.addWidget(self.image_button)
+        pictures.addWidget(self.paste_button)
         pictures.addWidget(self.image_view)
         pictures.addWidget(self.image_clear)
         pictures.addStretch(1)
@@ -303,6 +346,25 @@ class ClipWindow(QMainWindow):
         self.key_edit.setText(self.settings.get_key(self.key_slot))
         self.key_edit.setPlaceholderText(KEY_HINTS[self.key_slot])
 
+    def _move_wrong_key(self):
+        """A key pasted under another service: move it, send it nowhere."""
+        key = self.key_edit.text().strip()
+        owner = providers.key_service(key)
+        if owner in ("", self.service()):
+            return False
+        self.key_edit.clear()
+        self._save_key()
+        self.settings.set_key(owner, key)
+        index = [m.service for m in providers.PAID_MODELS].index(owner)
+        self.model_box.setCurrentIndex(index)
+        self._set_mode("paid")
+        name = providers.SERVICES[owner].name
+        self._show_error(
+            f"คีย์นี้เป็นของ {name} จึงย้ายไปที่แบบเสียเงินให้แล้ว "
+            "ยังไม่ได้สร้างคลิป\nดูราคาบนปุ่ม แล้วกดสร้างอีกครั้งถ้าต้องการ"
+        )
+        return True
+
     def service(self):
         return self.model().service if self.mode == "paid" else "free"
 
@@ -346,9 +408,11 @@ class ClipWindow(QMainWindow):
             self.create_button.setText("สร้างคลิปฟรี")
 
     def _template_text(self):
+        name = self.name_edit.text()
         return prompts.build(
             self.template_box.currentIndex(),
-            self.name_edit.text(), self.detail_edit.text(),
+            "" if product_link.find_link(name) else name,
+            self.detail_edit.text(), bool(self.image_path),
         )
 
     def _apply_template(self, *_):
@@ -359,6 +423,50 @@ class ClipWindow(QMainWindow):
         # Keep the customer's own edits: only refresh untouched text.
         if self.prompt_edit.toPlainText() == self.auto_prompt:
             self._apply_template()
+
+    # ------------------------------------------------------------ product link
+
+    def _name_changed(self, *_):
+        self._sync_prompt()
+        self.link_timer.start()
+
+    def _read_link(self):
+        link = product_link.find_link(self.name_edit.text())
+        if not link or link == self.link:
+            return
+        self.link = link
+        self._show_info("กำลังดึงชื่อและรูปสินค้าจากลิงก์")
+
+        def work():
+            name, picture = product_link.fetch(link)
+            self.signals.product.emit(link, name, picture)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_product(self, link, name, picture):
+        if link != self.link:
+            return
+        self.link = ""
+        if link not in self.name_edit.text():
+            return  # the customer typed something else meanwhile
+        self.name_edit.setText(name)
+        got_picture = bool(picture) and self._use_image(
+            QImage.fromData(picture)
+        )
+        missing = [] if name else ["พิมพ์ชื่อสินค้า"]
+        if not got_picture:
+            missing.append(
+                "คลิกขวาที่รูปในหน้าสินค้า เลือกคัดลอกรูปภาพ "
+                "แล้วกด “วางรูปที่คัดลอก”"
+            )
+        if missing:
+            self._show_info(
+                "ร้านนี้ไม่ให้ดึงข้อมูลครบ กรุณาทำเอง: " + " และ ".join(missing)
+            )
+        else:
+            self._show_info(
+                "ได้ชื่อและรูปสินค้าแล้ว ตรวจให้ถูกต้องก่อนกดสร้าง", ok=True
+            )
 
     def ratio(self):
         return providers.RATIOS[self.ratio_group.checkedId()]
@@ -371,19 +479,74 @@ class ClipWindow(QMainWindow):
             self.set_image(path)
 
     def set_image(self, path):
-        self.image_path = path
-        pixmap = QPixmap(path) if path else QPixmap()
-        if path and pixmap.isNull():
-            self.image_path = ""
+        if not path:
+            self._show_image("")
+            return
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)  # phone photos carry their rotation
+        reader.setDecideFormatFromContent(True)
+        if not self._use_image(reader.read()):
             self._show_error("เปิดรูปนี้ไม่ได้ กรุณาใช้ไฟล์ JPG หรือ PNG")
-        if not pixmap.isNull():
+
+    def paste_image(self):
+        data = QApplication.clipboard().mimeData() or QMimeData()
+        if data.hasImage() and self._use_image(QImage(data.imageData())):
+            return
+        files = [url.toLocalFile() for url in data.urls() if url.isLocalFile()]
+        if files:
+            self.set_image(files[0])
+            return
+        self._show_error(
+            "ยังไม่มีรูปที่คัดลอกไว้ คลิกขวาที่รูปสินค้าในเว็บ "
+            "เลือกคัดลอกรูปภาพ แล้วกดปุ่มนี้อีกครั้ง"
+        )
+
+    def dragEnterEvent(self, event):
+        if any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                self.set_image(url.toLocalFile())
+                event.acceptProposedAction()
+                return
+
+    def _use_image(self, image):
+        """Keep a copy every service accepts: JPG, white behind, not huge."""
+        if image.isNull():
+            return False
+        if max(image.width(), image.height()) > 1920:
+            image = image.scaled(
+                1920, 1920, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        flat = QImage(image.size(), QImage.Format.Format_RGB32)
+        flat.fill(Qt.GlobalColor.white)
+        painter = QPainter(flat)
+        painter.drawImage(0, 0, image)
+        painter.end()
+        path = self.settings.path.parent / "product.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not flat.save(str(path), "JPG", 92):
+            return False
+        self._show_image(str(path))
+        return True
+
+    def _show_image(self, path):
+        self.image_path = path
+        # Read through memory: Qt would otherwise show a cached older picture.
+        pixmap = QPixmap()
+        if path:
+            pixmap.loadFromData(Path(path).read_bytes())
             pixmap = pixmap.scaled(
                 64, 64, Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
         self.image_view.setPixmap(pixmap)
-        self.image_view.setVisible(bool(self.image_path))
-        self.image_clear.setVisible(bool(self.image_path))
+        self.image_view.setVisible(bool(path))
+        self.image_clear.setVisible(bool(path))
+        self._sync_prompt()
 
     # ------------------------------------------------------------ work
 
@@ -397,7 +560,13 @@ class ClipWindow(QMainWindow):
     def create(self):
         if self._busy():
             return
+        if self._move_wrong_key():
+            return
         self._save_key()
+        if product_link.find_link(self.name_edit.text()):
+            self._read_link()
+            self._show_info("รอดึงข้อมูลจากลิงก์สักครู่ แล้วกดสร้างอีกครั้ง")
+            return
         prompt = self.prompt_edit.toPlainText().strip()
         if not prompt:
             self._show_error("กรุณาเขียนคำสั่งสร้างคลิปก่อน")
@@ -568,6 +737,7 @@ QLineEdit, QComboBox { min-height: 36px; }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
     border: 2px solid #1557e6;
 }
+QComboBox::drop-down { border: none; width: 26px; }
 QComboBox QAbstractItemView {
     background: white; selection-background-color: #dbe7ff;
     selection-color: #0b1f4b;

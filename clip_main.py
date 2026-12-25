@@ -14,6 +14,7 @@ def main():
         QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
     )
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")  # the same clean look on every Windows version
     LicenseManager.use_product(CLIP)
     result = LicenseManager.validate()
     if not result.valid:

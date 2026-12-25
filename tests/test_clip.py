@@ -8,7 +8,7 @@ import pytest
 
 requests = pytest.importorskip("requests")
 
-from clip import prompts, providers  # noqa: E402
+from clip import product_link, prompts, providers  # noqa: E402
 from clip.secret_store import Settings  # noqa: E402
 
 MP4 = b"\0\0\0\x18ftypmp42" + b"\0" * 12 + b"\0\0\0\x6cmvhd" + (
@@ -330,3 +330,115 @@ def test_window_keeps_each_service_key_apart(window):
     window._set_mode("free")
     window._set_mode("paid")
     assert window.settings.get_key("google") == "google-key"
+
+
+SHOPEE = (
+    "https://shopee.co.th/Dr.PONG-Fish-Oil-%E0%B8%9B%E0%B8%A5%E0%B8%B2"
+    "-i.6583190.18377662250?extraParams=%7B%22display_model_id%22%3A33%7D"
+    "&image_ids=th-11134207-81ztq-mkb50lzwphc2f3"
+)
+
+
+def page(url, text):
+    reply = Reply(body=text.encode())
+    reply.url = url
+    return reply
+
+
+def test_shopee_link_needs_no_page():
+    session = FakeSession(Reply(body=b"picture"))
+    assert product_link.fetch(SHOPEE, session) == (
+        "Dr.PONG Fish Oil ปลา", b"picture"
+    )
+    assert session.calls[0][1] == (
+        "https://down-th.img.susercontent.com/file/"
+        "th-11134207-81ztq-mkb50lzwphc2f3"
+    )
+
+
+def test_other_links():
+    html = (
+        '<meta property="og:title" content="Nice &amp; soap">'
+        '<meta property="og:image" content="/a.webp">'
+    )
+    session = FakeSession(
+        page("https://shop.example/p/1", html), Reply(body=b"webp")
+    )
+    assert product_link.fetch("https://shop.example/p/1", session) == (
+        "Nice & soap", b"webp"
+    )
+    assert session.calls[1][1] == "https://shop.example/a.webp"
+
+    # Blocked shop page behind a short link: its own logo is not the product.
+    session = FakeSession(page(
+        "https://www.lazada.co.th/products/red-shoes-i12-s34.html",
+        html.replace("/a.webp", "https://lazada.example/logo.png"),
+    ))
+    assert product_link.fetch("https://s.lazada.co.th/x", session) == (
+        "red shoes", b""
+    )
+    assert product_link.fetch(
+        "https://shop.example/p", FakeSession(requests.Timeout())
+    ) == ("", b"")
+
+
+def picture_bytes(color="red"):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    image = QImage(3000, 1500, QImage.Format.Format_ARGB32)
+    image.fill(QColor(color))
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(buffer.data())
+
+
+def test_window_link_fills_name_and_picture(window, monkeypatch):
+    monkeypatch.setattr(
+        product_link, "fetch", lambda _: ("Fish Oil", picture_bytes())
+    )
+    window.name_edit.setText(SHOPEE)
+    assert "http" not in window.prompt_edit.toPlainText()
+    window._on_product("https://old.example", "old", b"")
+    window.link = SHOPEE
+    window._on_product(SHOPEE, *product_link.fetch(SHOPEE))
+    assert window.name_edit.text() == "Fish Oil"
+    text = window.prompt_edit.toPlainText()
+    assert "Fish Oil" in text and "in the picture" in text
+    request = providers.ClipRequest("x", image=window.image_path)
+    assert request.image_data_url().startswith("data:image/jpeg")
+
+    window.set_image("")
+    assert "in the picture" not in window.prompt_edit.toPlainText()
+    window.link = SHOPEE
+    window.name_edit.setText(SHOPEE)
+    window._on_product(SHOPEE, "Fish Oil", b"not a picture")
+    assert "คัดลอกรูปภาพ" in window.status.text()
+
+
+def test_window_pastes_a_copied_picture(window):
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.clipboard().clear()
+    window.paste_image()
+    assert not window.image_path and "คัดลอก" in window.status.text()
+    QApplication.clipboard().setImage(QImage.fromData(picture_bytes()))
+    window.paste_image()
+    assert QImage(window.image_path).width() == 1920
+
+
+def test_window_never_sends_a_key_to_the_wrong_service(window, monkeypatch):
+    monkeypatch.setattr(window, "_start", lambda *_a, **_k: pytest.fail())
+    window.key_edit.setText("AQ.fake")
+    window.create()
+    assert window.service() == "google" and window.mode == "paid"
+    assert window.key_edit.text() == "AQ.fake"
+    assert window.settings.get_key("free") == ""
+    assert "ยังไม่ได้สร้างคลิป" in window.status.text()
+    window._set_mode("free")
+    window.key_edit.setText("sk-or-fake")
+    window.create()
+    assert window.service() == "paid"
+    assert window.settings.get_key("google") == "AQ.fake"
