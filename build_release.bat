@@ -33,7 +33,7 @@ powershell -NoProfile -Command "Compress-Archive -Force -Path '%OUT%' -Destinati
 if errorlevel 1 goto :error
 echo.
 echo BUILD OK: release\%NAME%.zip
-echo Send this ZIP to customers. Issue each license with make_customer_license.bat
+echo Send this ZIP to customers. Issue each code with the Ticket License icon
 if not defined NOPAUSE pause
 exit /b 0
 :error

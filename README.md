@@ -99,10 +99,11 @@ reloaded.
 Version and product name live in `config/app_info.py`. On the owner's Windows PC, `SETUP.bat` does everything once: packages, desktop icons, customer ZIP, then opens the license window. The separate steps are:
 
 1. `build_release.bat` creates `release\TicketAssistant_v<version>.zip` (EXE, `run_chrome.bat`, the Thai guide and terms from `customer/`). It never includes a license or owner tools.
-2. The customer opens the EXE, copies the Machine ID and sends it to the seller.
-3. `make_customer_license.bat` issues a license bound to that machine under `issued_licenses\` (git-ignored). It needs `owner_tools/` and refuses `*`. Send only that `license.json`.
+2. The `Ticket License` window (`license_admin.py`, opened by `run_license_admin.bat`) issues a code for the customer's email, sold outright by default or for a number of days, and copies a ready-to-paste chat message.
+3. The customer enters the email and code once in the EXE, which verifies the signature and saves `license.json` beside itself.
 
-Licenses valid on any machine (`*`) show as TEST LICENSE; customer licenses show the customer's name.
+A code is the signed license in one line (`TA1-...`). It is bound to the email, not a computer (`machine_id` is `*`), so it works offline on any PC of the buyer; it cannot be revoked and nothing technical stops a buyer from sharing it, except that their email shows in the window. Machine-bound and tester licenses issued earlier still validate. Issued licenses are kept in `issued_licenses\` (git-ignored, contains customer emails).
+
 `sales/index.html` is the sales page. `sales/ads/` holds the Facebook images (`node sales/ads/render.cjs` re-renders them) and captions.
 
-`run_license_admin.bat` opens the owner-only window (`license_admin.py`) for issuing, renewing and finding licenses; it does the same job as `make_customer_license.bat`. Each new license is checked against `license/public_key.py` before it is saved. Never send it, `owner_tools/` or `issued_licenses/` to customers.
+`run_license_admin.bat` opens the owner-only window (`license_admin.py`) for issuing, renewing and finding licenses. Each new license is checked against `license/public_key.py` before it is saved. Never send it, `owner_tools/` or `issued_licenses/` to customers.

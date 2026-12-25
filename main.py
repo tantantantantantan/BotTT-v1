@@ -21,8 +21,10 @@ def main():
     result = LicenseManager.validate()
 
     if not result.valid:
-        LicenseDialog(result).exec()
-        return 1
+        dialog = LicenseDialog(result)
+        if not dialog.exec():
+            return 1
+        result = dialog.result_license
 
     window = MainWindow(result)
     window.show()

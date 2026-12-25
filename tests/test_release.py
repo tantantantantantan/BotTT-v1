@@ -74,13 +74,12 @@ def test_missing_license_is_rejected(issue):
 
 def test_issue_inputs():
     today = date(2026, 12, 25)
-    assert parse_inputs(" A & B ", MACHINE.lower(), "30", today) == (
-        "A & B", MACHINE, "2027-01-23"
-    )
-    for bad in [("", MACHINE, "30"), ("A", "*", "30"), ("A", MACHINE, "0"),
-                ("A", MACHINE, "x")]:
+    assert parse_inputs(" A@B.com ", 30, today) == ("a@b.com", "2027-01-23")
+    assert parse_inputs("a@b.com", None) == ("a@b.com", "2099-12-31")
+    for bad in [("", 30), ("name", 30), ("a@b", 30), ("a b@c.com", 30),
+                ("a@b.com", 0)]:
         with pytest.raises(ValueError):
-            parse_inputs(*bad, today)
+            parse_inputs(*bad)
 
 
 GENERATOR = '''
@@ -117,71 +116,104 @@ def owner(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_issue_and_list(owner):
-    path, expire = issue_license.issue('คุณ A & "B"', MACHINE, 30, owner)
+EMAIL = "somchai+1@example.com"
+
+
+@pytest.fixture
+def customer_pc(tmp_path_factory, monkeypatch):
+    home = tmp_path_factory.mktemp("customer")
+    monkeypatch.setattr(lm, "get_machine_id", lambda: MACHINE)
+    monkeypatch.setattr(
+        lm.LicenseManager, "license_path", lambda: home / "license.json"
+    )
+    monkeypatch.setattr(
+        lm.LicenseManager, "state_path", lambda: home / "state.json"
+    )
+    return home
+
+
+def test_code_activates_with_the_email(owner, customer_pc):
+    issue_license.issue(EMAIL, None, owner)
     (row,) = issue_license.list_issued(owner)
-    assert row["path"] == path and row["customer"] == 'คุณ A & "B"'
-    assert row["expire"].isoformat() == expire
+    code = row["code"]
+    activate = lm.LicenseManager.activate
+
+    assert not activate("other@example.com", code).valid
+    assert not activate(EMAIL, "").valid
+    assert not activate(EMAIL, code[:-3]).valid
+    changed = code[:-6] + ("A" if code[-6] != "A" else "B") + code[-5:]
+    assert not activate(EMAIL, changed).valid
+    assert not (customer_pc / "license.json").exists()
+
+    # Pasted as a whole chat message, with the code wrapped by the app.
+    wrapped = "hello\n" + code[:80] + "\n " + code[80:] + "\n"
+    assert activate(EMAIL.upper(), wrapped).valid
+    result = lm.LicenseManager.validate()
+    assert result.valid and result.is_lifetime and not result.is_test
+
+    # Sold outright: a wrong PC clock must not lock the customer out.
+    (customer_pc / "state.json").write_text('{"last_run_date": "2098-01-01"}')
+    assert lm.LicenseManager.validate().valid
+
+
+def test_timed_code_keeps_expiry_and_rollback_checks(owner, customer_pc):
+    issue_license.issue(EMAIL, 30, owner)
+    (row,) = issue_license.list_issued(owner)
+    result = lm.LicenseManager.activate(EMAIL, row["code"])
+    assert result.valid and not result.is_lifetime and result.days_left == 29
+    (customer_pc / "state.json").write_text('{"last_run_date": "2098-01-01"}')
+    assert not lm.LicenseManager.validate().valid
 
 
 def test_wrong_key_keeps_the_old_license(owner, monkeypatch):
-    path, _ = issue_license.issue("A", MACHINE, 30, owner)
+    path, _ = issue_license.issue(EMAIL, 30, owner)
     before = path.read_bytes()
     other = ed25519.Ed25519PrivateKey.generate().public_key()
     monkeypatch.setattr(lm, "PUBLIC_KEY_B64", base64.b64encode(
         other.public_bytes_raw()).decode())
-    with pytest.raises(RuntimeError, match="Signature"):
-        issue_license.issue("B", MACHINE, 30, owner)
-    with pytest.raises(RuntimeError, match="Signature"):
-        issue_license.issue("B", MACHINE, 60, owner)
+    for days in (30, None):
+        with pytest.raises(RuntimeError, match="Signature"):
+            issue_license.issue(EMAIL, days, owner)
     assert path.read_bytes() == before
     assert len(list((owner / "issued_licenses").iterdir())) == 1
 
 
-def test_admin_window(owner, monkeypatch):
+def test_sell_to_a_customer_through_both_windows(
+    owner, customer_pc, monkeypatch
+):
+    """Fresh owner PC -> issue -> paste the copied message on the customer PC."""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     widgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     import license_admin
-    from license_admin import LicenseAdmin
+    from ui.license_dialog import LicenseDialog
 
-    monkeypatch.setattr(license_admin, "get_machine_id", lambda: "OTHER")
     app = widgets.QApplication.instance() or widgets.QApplication([])
-    window = LicenseAdmin(owner)
-    window.create()
-    assert "ชื่อลูกค้า" in window.message.text()
-    window.customer.setText("คุณเอ")
-    window.machine.setText(MACHINE.lower())
-    window.create()
-    assert window.selected()["customer"] == "คุณเอ"
-    window.copy_file()
-    assert app.clipboard().mimeData().urls()[0].fileName() == "license.json"
-    window.renew()
-    assert window.machine.text() == MACHINE
-    window.search.setText("ไม่มี")
-    assert window.table.rowCount() == 0 and window.selected() is None
-
-
-def test_admin_first_run(owner, tmp_path_factory, monkeypatch):
-    """Fresh PC: pick owner_tools, license this PC, copy the customer ZIP."""
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    widgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-    import license_admin
-
-    monkeypatch.setattr(license_admin, "get_machine_id", lambda: MACHINE)
-    app = widgets.QApplication.instance() or widgets.QApplication([])
-    home = tmp_path_factory.mktemp("home")
+    home = customer_pc / "owner"
+    home.mkdir()
     window = license_admin.LicenseAdmin(home)
     assert not window.create_button.isEnabled()
     window.import_tools(home)
     assert not window.create_button.isEnabled()
     window.import_tools(owner / "owner_tools")
-    assert window.create_button.isEnabled()
 
-    window.customer.setText("Me")
-    window.machine.setText(MACHINE)
     window.create()
-    assert (home / "license.json").exists()
+    assert "อีเมล" in window.message.text()
+    window.email.setText(EMAIL)
+    window.create()
+    assert window.selected()["customer"] == EMAIL
+    message = app.clipboard().text()
 
+    dialog = LicenseDialog(lm.LicenseManager.validate())
+    dialog.email.setText(EMAIL)
+    dialog.code.setPlainText("TA1-xxx")
+    dialog.activate()
+    assert dialog.result_license is None and dialog.reason.text()
+    dialog.code.setPlainText(message)
+    dialog.activate()
+    assert dialog.result_license.valid
+
+    window.renew()
+    assert window.email.text() == EMAIL
     window.copy_program()
     assert "build_release" in window.message.text()
     (home / "release").mkdir()
@@ -189,3 +221,5 @@ def test_admin_first_run(owner, tmp_path_factory, monkeypatch):
     (home / "release" / name).write_bytes(b"zip")
     window.copy_program()
     assert app.clipboard().mimeData().urls()[0].fileName() == name
+    window.search.setText("nobody")
+    assert window.table.rowCount() == 0 and window.selected() is None

@@ -160,13 +160,18 @@ class MainWindow(QMainWindow):
                 owner = "🧪 TEST LICENSE"
             else:
                 owner = self.license_result.customer or "LICENSE"
-                if len(owner) > 24:
-                    owner = owner[:23] + "…"
+                if len(owner) > 32:
+                    owner = owner[:31] + "…"
 
-            license_info = QLabel(
-                f"{owner}  •  ถึง {expiry}  •  "
-                f"เหลือ {self.license_result.days_left} วัน"
-            )
+            if self.license_result.is_lifetime:
+                period = "ไม่มีวันหมดอายุ"
+            else:
+                period = (
+                    f"ถึง {expiry}  •  "
+                    f"เหลือ {self.license_result.days_left} วัน"
+                )
+
+            license_info = QLabel(f"{owner}  •  {period}")
             license_info.setObjectName("licenseInfo")
             license_info.setTextFormat(Qt.TextFormat.PlainText)
             header.addWidget(

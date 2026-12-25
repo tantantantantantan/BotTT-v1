@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -21,10 +22,70 @@ class LicenseResult:
     expire_date: str = ""
     days_left: int = 0
     is_test: bool = False
+    is_lifetime: bool = False
 
 
 class LicenseManager:
     PRODUCT = "TicketAssistantHybrid"
+    # Expire date used for licenses sold outright.
+    LIFETIME = date(2099, 12, 31)
+    CODE_PREFIX = "TA1-"
+
+    @staticmethod
+    def encode_code(document):
+        """Pack a license document into one line a customer can paste."""
+        raw = base64.b64decode(document["signature"])
+        raw += LicenseManager._canonical_payload(document["payload"])
+        return LicenseManager.CODE_PREFIX + (
+            base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        )
+
+    @staticmethod
+    def decode_code(text):
+        """Read a code back. Accepts the whole chat message around it, as
+        long as the code comes last; line breaks inside it are ignored."""
+        _, found, code = str(text).rpartition(LicenseManager.CODE_PREFIX)
+        if not found:
+            raise ValueError("no code")
+        code = "".join(code.split())
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", code):
+            raise ValueError("bad code")
+        raw = base64.urlsafe_b64decode(code + "=" * (-len(code) % 4))
+        return {
+            "payload": json.loads(raw[64:].decode("utf-8")),
+            "signature": base64.b64encode(raw[:64]).decode(),
+        }
+
+    @staticmethod
+    def activate(email, code):
+        """Check email + code, then save them as license.json."""
+        try:
+            document = LicenseManager.decode_code(code)
+            customer = str(document["payload"]["customer"])
+        except Exception:
+            return LicenseResult(
+                False, "รหัสไม่ถูกต้อง กรุณาคัดลอกรหัสมาให้ครบ"
+            )
+
+        result = LicenseManager.check_document(document)
+        if not result.valid:
+            return result
+
+        if customer.strip().casefold() != email.strip().casefold():
+            return LicenseResult(False, "อีเมลไม่ตรงกับรหัสนี้")
+
+        try:
+            LicenseManager.license_path().write_text(
+                json.dumps(document, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            return LicenseResult(
+                False,
+                "บันทึก License ไม่ได้ กรุณาย้ายโปรแกรมไปไว้ในโฟลเดอร์ปกติ "
+                "เช่น Desktop แล้วลองใหม่",
+            )
+        return result
 
     @staticmethod
     def app_dir():
@@ -125,7 +186,20 @@ class LicenseManager:
                     encoding="utf-8"
                 )
             )
+        except Exception:
+            return LicenseResult(
+                False,
+                "รูปแบบ License ไม่ถูกต้อง",
+                machine_id=machine,
+            )
 
+        return LicenseManager.check_document(document, machine)
+
+    @staticmethod
+    def check_document(document, machine=None):
+        machine = machine or get_machine_id()
+
+        try:
             payload = document["payload"]
             signature = document["signature"]
 
@@ -188,9 +262,11 @@ class LicenseManager:
 
         # Offline rollback detection:
         # If the machine date moves backwards after successful use, block.
+        # A license sold outright has no end date to protect.
+        lifetime = expiry >= LicenseManager.LIFETIME
         last_run = LicenseManager._read_last_run()
 
-        if last_run and today < last_run:
+        if not lifetime and last_run and today < last_run:
             return LicenseResult(
                 False,
                 "ตรวจพบวันที่เครื่องถูกย้อนกลับ (Clock Rollback)",
@@ -221,6 +297,10 @@ class LicenseManager:
             machine_id=machine,
             expire_date=expiry.isoformat(),
             days_left=days_left,
-            # Not bound to one machine = tester license, not a customer one.
-            is_test=licensed_machine in ("", "*"),
+            # Customer licenses are bound to a machine or to an email.
+            is_test=(
+                licensed_machine in ("", "*")
+                and "@" not in str(payload.get("customer", ""))
+            ),
+            is_lifetime=lifetime,
         )

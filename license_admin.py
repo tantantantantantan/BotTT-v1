@@ -33,13 +33,11 @@ from PySide6.QtWidgets import (
 import issue_license
 from config.app_info import APP_NAME, APP_VERSION
 from license.license_manager import LicenseManager
-from license.machine_id import get_machine_id
 
 ERRORS_TH = {
-    "Customer name is empty": "กรุณาใส่ชื่อลูกค้า",
-    "Machine ID must look like 8A21-F392-17BC-CC11":
-        "Machine ID ไม่ถูกต้อง ต้องเป็นรูปแบบ 8A21-F392-17BC-CC11",
+    "Email is not valid": "กรุณาใส่อีเมลลูกค้าให้ถูกต้อง เช่น name@example.com",
 }
+LIFETIME = 0
 
 
 def thai_date(value):
@@ -82,7 +80,7 @@ class LicenseAdmin(QMainWindow):
 
         program_row = QHBoxLayout()
         program_text = QLabel(
-            "ลูกค้าใหม่: ส่งไฟล์โปรแกรมให้ก่อน แล้วขอ Machine ID กลับมา"
+            "ลูกค้าใหม่: ขออีเมล แล้วส่งไฟล์โปรแกรมพร้อมรหัส"
         )
         self.program_button = QPushButton("คัดลอกไฟล์โปรแกรมส่งลูกค้า")
         self.program_button.setObjectName("ghost")
@@ -99,41 +97,24 @@ class LicenseAdmin(QMainWindow):
         grid.setVerticalSpacing(8)
         root.addWidget(card)
 
-        self.customer = QLineEdit()
-        self.customer.setPlaceholderText("ชื่อลูกค้า หรือชื่อ Facebook")
-        self.machine = QLineEdit()
-        self.machine.setPlaceholderText("8A21-F392-17BC-CC11")
-        paste = QPushButton("วาง")
-        paste.setObjectName("ghost")
-        paste.clicked.connect(
-            lambda: self.machine.setText(
-                QApplication.clipboard().text().strip().upper()
-            )
-        )
-        this_pc = QPushButton("เครื่องนี้")
-        this_pc.setObjectName("ghost")
-        this_pc.setToolTip("ใส่ Machine ID ของเครื่องที่ใช้อยู่")
-        this_pc.clicked.connect(
-            lambda: self.machine.setText(get_machine_id())
-        )
-        grid.addWidget(this_pc, 1, 3)
-        grid.addWidget(QLabel("ชื่อลูกค้า"), 0, 0)
-        grid.addWidget(QLabel("Machine ID"), 0, 1)
-        grid.addWidget(self.customer, 1, 0)
-        grid.addWidget(self.machine, 1, 1)
-        grid.addWidget(paste, 1, 2)
+        self.email = QLineEdit()
+        self.email.setPlaceholderText("name@example.com")
+        self.email.returnPressed.connect(self.create)
+        grid.addWidget(QLabel("อีเมลลูกค้า"), 0, 0)
+        grid.addWidget(self.email, 1, 0)
 
         days_row = QHBoxLayout()
         days_row.setSpacing(8)
         self.presets = QButtonGroup(self)
         self.presets.setExclusive(True)
         self.days = QSpinBox()
-        self.days.setRange(1, 9999)
-        self.days.setValue(30)
+        self.days.setRange(LIFETIME, 9999)
+        self.days.setValue(LIFETIME)
+        self.days.setSpecialValueText("ไม่จำกัด")
         self.days.setSuffix(" วัน")
         self.days.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        for value in (7, 30, 90, 365):
-            button = QPushButton(f"{value} วัน")
+        for value in (LIFETIME, 30, 90, 365):
+            button = QPushButton(f"{value} วัน" if value else "ขายขาด")
             button.setObjectName("preset")
             button.setCheckable(True)
             button.clicked.connect(
@@ -146,11 +127,9 @@ class LicenseAdmin(QMainWindow):
         days_row.addWidget(self.expire_label, 1)
         self.days.valueChanged.connect(self._days_changed)
         grid.addWidget(QLabel("ระยะเวลาใช้งาน"), 2, 0)
-        grid.addLayout(days_row, 3, 0, 1, 4)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
+        grid.addLayout(days_row, 3, 0)
 
-        self.create_button = QPushButton("ออก License")
+        self.create_button = QPushButton("ออกรหัส")
         self.create_button.setObjectName("primary")
         self.create_button.clicked.connect(self.create)
         root.addWidget(self.create_button)
@@ -166,15 +145,15 @@ class LicenseAdmin(QMainWindow):
         self.count_label = QLabel()
         self.count_label.setObjectName("section")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("ค้นหาชื่อหรือ Machine ID")
+        self.search.setPlaceholderText("ค้นหาอีเมล")
         self.search.textChanged.connect(self.reload)
         head.addWidget(self.count_label, 1)
         head.addWidget(self.search, 1)
         root.addLayout(head)
 
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(
-            ["ลูกค้า", "Machine ID", "ใช้ได้ถึง", "สถานะ"]
+            ["อีเมลลูกค้า", "ใช้ได้ถึง", "สถานะ"]
         )
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(
@@ -196,11 +175,11 @@ class LicenseAdmin(QMainWindow):
         root.addWidget(self.table, 1)
 
         actions = QHBoxLayout()
-        self.renew_button = QPushButton("ต่ออายุลูกค้าคนนี้")
-        self.copy_button = QPushButton("คัดลอกไฟล์ License")
+        self.renew_button = QPushButton("ออกรหัสใหม่ให้คนนี้")
+        self.copy_button = QPushButton("คัดลอกข้อความส่งลูกค้า")
         self.folder_button = QPushButton("เปิดโฟลเดอร์")
         self.renew_button.clicked.connect(self.renew)
-        self.copy_button.clicked.connect(self.copy_file)
+        self.copy_button.clicked.connect(self.copy_message)
         self.folder_button.clicked.connect(self.open_folder)
         for button in (
             self.renew_button, self.copy_button, self.folder_button
@@ -214,6 +193,7 @@ class LicenseAdmin(QMainWindow):
         days = self.days.value()
         self.expire_label.setText(
             "ใช้ได้ถึง " + thai_date(date.today() + timedelta(days=days - 1))
+            if days else "ไม่มีวันหมดอายุ"
         )
         self.presets.setExclusive(False)
         for button in self.presets.buttons():
@@ -263,7 +243,7 @@ class LicenseAdmin(QMainWindow):
             self.show_message(f"คัดลอก owner_tools ไม่สำเร็จ: {ex}", False)
             return
         if self.check_tools():
-            self.show_message("พร้อมออก License แล้ว", True)
+            self.show_message("พร้อมออกรหัสแล้ว", True)
 
     def copy_program(self):
         path = (
@@ -276,63 +256,38 @@ class LicenseAdmin(QMainWindow):
                 False,
             )
             return
-        self._copy_path(path)
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(path))])
+        QApplication.clipboard().setMimeData(data)
         self.show_message(
             f"คัดลอก {path.name} แล้ว ไปวางในแชทหรืออัปโหลดขึ้น "
             "Google Drive ได้เลย", True
         )
 
-    def _copy_path(self, path):
-        data = QMimeData()
-        data.setUrls([QUrl.fromLocalFile(str(path))])
-        QApplication.clipboard().setMimeData(data)
-
-    def _install_here(self, path):
-        """Use a license issued for this PC, without replacing a valid one."""
-        target = Path(self.root_dir) / "license.json"
-        if target.exists() and LicenseManager.validate().valid:
-            return False
-        shutil.copyfile(path, target)
-        return True
-
     def create(self):
-        name = self.customer.text().strip()
+        if not self.check_tools():
+            return
+        email = self.email.text().strip().lower()
         self.create_button.setEnabled(False)
         try:
-            path, expire = issue_license.issue(
-                name, self.machine.text(), self.days.value(), self.root_dir
+            path, _ = issue_license.issue(
+                email, self.days.value() or None, self.root_dir
             )
         except Exception as ex:
             self.show_message(
-                "ออก License ไม่สำเร็จ: " + ERRORS_TH.get(str(ex), str(ex)),
+                "ออกรหัสไม่สำเร็จ: " + ERRORS_TH.get(str(ex), str(ex)),
                 False,
             )
             return
         finally:
             self.create_button.setEnabled(True)
 
-        own = self.machine.text().strip().upper() == get_machine_id()
-        self.customer.clear()
-        self.machine.clear()
+        self.email.clear()
         self.search.clear()
         self.reload(select=path)
-        if own:
-            try:
-                installed = self._install_here(path)
-            except OSError as ex:
-                self.show_message(f"วาง license.json ไม่สำเร็จ: {ex}", False)
-                return
-            self.show_message(
-                "ออก License ให้เครื่องนี้แล้ว เปิด Ticket Assistant ได้เลย"
-                if installed else
-                "ออก License แล้ว แต่เครื่องนี้มี License ที่ยังใช้ได้อยู่ "
-                "จึงไม่ได้แทนที่ไฟล์เดิม", True
-            )
-            return
+        self.copy_message()
         self.show_message(
-            f"ออก License ให้ {name} แล้ว ใช้ได้ถึง "
-            f"{thai_date(date.fromisoformat(expire))}  "
-            "กด \"คัดลอกไฟล์ License\" แล้วไปวางในแชทลูกค้า",
+            f"ออกรหัสให้ {email} และคัดลอกข้อความแล้ว วางในแชทลูกค้าได้เลย",
             True,
         )
 
@@ -342,30 +297,33 @@ class LicenseAdmin(QMainWindow):
         self.rows = [
             row for row in every
             if needle in row["customer"].casefold()
-            or needle in row["machine"].casefold()
         ]
         today = date.today()
         active = sum(row["expire"] >= today for row in every)
         self.count_label.setText(
-            f"License ที่ออกแล้ว {len(every)} รายการ  •  ใช้งานได้ {active}"
+            f"ออกรหัสแล้ว {len(every)} รายการ  •  ใช้งานได้ {active}"
         )
         self.table.clearSelection()
         self.table.setRowCount(len(self.rows))
         for index, row in enumerate(self.rows):
             left = (row["expire"] - today).days
-            if left < 0:
+            lifetime = row["expire"] >= LicenseManager.LIFETIME
+            if lifetime:
+                status, color = "ขายขาด", "#15803d"
+            elif left < 0:
                 status, color = "หมดอายุ", "#b91c1c"
             elif left <= 7:
                 status, color = f"เหลือ {left} วัน", "#b45309"
             else:
                 status, color = f"เหลือ {left} วัน", "#15803d"
             values = (
-                row["customer"], row["machine"],
-                thai_date(row["expire"]), status,
+                row["customer"],
+                "ไม่จำกัด" if lifetime else thai_date(row["expire"]),
+                status,
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if column == 3:
+                if column == 2:
                     item.setForeground(QColor(color))
                 self.table.setItem(index, column, item)
             if select is not None and row["path"] == select:
@@ -386,20 +344,24 @@ class LicenseAdmin(QMainWindow):
     def renew(self):
         row = self.selected()
         if row:
-            self.customer.setText(row["customer"])
-            self.machine.setText(row["machine"])
+            self.email.setText(row["customer"])
             self.show_message(
-                "ใส่ข้อมูลลูกค้าให้แล้ว เลือกจำนวนวัน แล้วกดออก License "
+                "ใส่อีเมลให้แล้ว เลือกระยะเวลา แล้วกดออกรหัส "
                 "(เริ่มนับจากวันนี้ ไม่บวกวันที่เหลือเดิม)",
                 True,
             )
 
-    def copy_file(self):
+    def copy_message(self):
         row = self.selected()
         if row:
-            self._copy_path(row["path"])
+            # The code goes last: the program reads everything after TA1-.
+            QApplication.clipboard().setText(
+                "ขอบคุณที่ซื้อ Ticket Assistant\n"
+                "เปิด TicketAssistant.exe แล้วใส่อีเมลและรหัสนี้ครั้งเดียว\n"
+                f"\nอีเมล: {row['customer']}\nรหัส:\n{row['code']}"
+            )
             self.show_message(
-                f"คัดลอก license.json ของ {row['customer']} แล้ว", True
+                f"คัดลอกข้อความของ {row['customer']} แล้ว", True
             )
 
     def open_folder(self):

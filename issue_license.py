@@ -1,9 +1,8 @@
 """Owner helper: check the inputs, then call owner_tools/generate_license.py.
 
-Contains no key and signs nothing itself. Values come from environment
-variables set by make_customer_license.bat (or from license_admin.py), so names
-with quotes or & are safe.
+Contains no key and signs nothing itself. Used by license_admin.py.
 """
+import hashlib
 import json
 import os
 import re
@@ -12,29 +11,30 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+from license.license_manager import LicenseManager
+
 ROOT = Path(__file__).resolve().parent
-MACHINE_RE = re.compile(r"[0-9A-F]{4}(-[0-9A-F]{4}){3}")
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+")
+# Licenses follow the customer's email, so they are not tied to a computer.
+ANY_MACHINE = "*"
 
 
-def parse_inputs(customer, machine, days, today=None):
-    customer = customer.strip()
-    machine = machine.strip().upper()
-    if not customer:
-        raise ValueError("Customer name is empty")
-    # "*" would work on every computer, so it is never issued to customers.
-    if not MACHINE_RE.fullmatch(machine):
-        raise ValueError("Machine ID must look like 8A21-F392-17BC-CC11")
-    if not re.fullmatch(r"[0-9]{1,4}", days.strip()) or int(days) < 1:
-        raise ValueError("Days must be a whole number from 1 to 9999")
+def parse_inputs(email, days, today=None):
+    """days=None means sold outright. Returns (email, expire date)."""
+    email = email.strip().lower()
+    if not EMAIL_RE.fullmatch(email):
+        raise ValueError("Email is not valid")
+    if days is None:
+        return email, LicenseManager.LIFETIME.isoformat()
+    if not 1 <= int(days) <= 9999:
+        raise ValueError("Days must be from 1 to 9999")
     # A license is valid through its expire date, so today counts as day 1.
     expire = (today or date.today()) + timedelta(days=int(days) - 1)
-    return customer, machine, expire.isoformat()
+    return email, expire.isoformat()
 
 
-def verify(path, customer, machine, expire):
+def verify(path, email, expire):
     """Read the license back and check it the way the customer's program will."""
-    from license.license_manager import LicenseManager
-
     document = json.loads(Path(path).read_text(encoding="utf-8"))
     payload = document["payload"]
     try:
@@ -46,8 +46,8 @@ def verify(path, customer, machine, expire):
         )
     expected = {
         "product": LicenseManager.PRODUCT,
-        "customer": customer,
-        "machine_id": machine,
+        "customer": email,
+        "machine_id": ANY_MACHINE,
         "expire_date": expire,
     }
     for name, value in expected.items():
@@ -55,15 +55,22 @@ def verify(path, customer, machine, expire):
             raise RuntimeError(f"License has a wrong {name}")
 
 
-def issue(customer, machine, days, root=ROOT):
+def folder_name(email, expire):
+    """Readable and safe on Windows; the hash keeps similar emails apart."""
+    safe = re.sub(r"[^A-Za-z0-9.-]", "_", email)[:60]
+    digest = hashlib.sha256(email.encode("utf-8")).hexdigest()[:8]
+    return f"{safe}_{digest}_{expire}"
+
+
+def issue(email, days=None, root=ROOT):
     """Create and verify one license. Returns (path, expire date)."""
-    customer, machine, expire = parse_inputs(customer, machine, str(days))
+    email, expire = parse_inputs(email, days)
     tools = Path(root) / "owner_tools"
     for name in ("private_key.pem", "generate_license.py"):
         if not (tools / name).exists():
             raise RuntimeError(f"owner_tools/{name} not found")
 
-    folder = Path(root) / "issued_licenses" / f"{machine}_{expire}"
+    folder = Path(root) / "issued_licenses" / folder_name(email, expire)
     folder.mkdir(parents=True, exist_ok=True)
     output = folder / "license.json"
     # Build in a temporary name: a failure never damages an issued license.
@@ -73,8 +80,8 @@ def issue(customer, machine, days, root=ROOT):
         done = subprocess.run(
             [
                 sys.executable, "generate_license.py",
-                "--customer", customer,
-                "--machine", machine,
+                "--customer", email,
+                "--machine", ANY_MACHINE,
                 "--expire", expire,
                 "--output", str(draft),
             ],
@@ -89,7 +96,7 @@ def issue(customer, machine, days, root=ROOT):
         if done.returncode or not draft.exists():
             detail = (done.stderr or done.stdout).strip()[-600:]
             raise RuntimeError(f"generate_license.py failed\n{detail}")
-        verify(draft, customer, machine, expire)
+        verify(draft, email, expire)
         os.replace(draft, output)
     finally:
         draft.unlink(missing_ok=True)
@@ -103,32 +110,14 @@ def list_issued(root=ROOT):
     rows = []
     for path in (Path(root) / "issued_licenses").glob("*/license.json"):
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))["payload"]
+            document = json.loads(path.read_text(encoding="utf-8"))
+            payload = document["payload"]
             rows.append({
                 "customer": str(payload["customer"]),
-                "machine": str(payload["machine_id"]),
                 "expire": date.fromisoformat(payload["expire_date"]),
                 "path": path,
+                "code": LicenseManager.encode_code(document),
             })
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return sorted(rows, key=lambda row: row["expire"])
-
-
-def main():
-    env = os.environ
-    try:
-        output, expire = issue(
-            env.get("TA_CUSTOMER", ""),
-            env.get("TA_MACHINE", ""),
-            env.get("TA_DAYS", ""),
-        )
-    except (ValueError, RuntimeError) as ex:
-        print(f"ERROR: {ex}")
-        return 1
-    print(f"LICENSE OK - valid through {expire}\nSend this file: {output}")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
