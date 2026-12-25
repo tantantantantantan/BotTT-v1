@@ -34,10 +34,10 @@ if errorlevel 1 goto :error
 echo.
 echo BUILD OK: release\%NAME%.zip
 echo Send this ZIP to customers. Issue each license with make_customer_license.bat
-pause
+if not defined NOPAUSE pause
 exit /b 0
 :error
 echo.
 echo BUILD FAILED
-pause
+if not defined NOPAUSE pause
 exit /b 1

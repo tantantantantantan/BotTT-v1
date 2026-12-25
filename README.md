@@ -96,7 +96,7 @@ reloaded.
 
 ## Selling: customer release
 
-Version and product name live in `config/app_info.py`. On the owner's Windows PC:
+Version and product name live in `config/app_info.py`. On the owner's Windows PC, `SETUP.bat` does everything once: packages, desktop icons, customer ZIP, then opens the license window. The separate steps are:
 
 1. `build_release.bat` creates `release\TicketAssistant_v<version>.zip` (EXE, `run_chrome.bat`, the Thai guide and terms from `customer/`). It never includes a license or owner tools.
 2. The customer opens the EXE, copies the Machine ID and sends it to the seller.

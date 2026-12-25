@@ -10,7 +10,7 @@ py --version
 if errorlevel 1 (
     echo ERROR: Python launcher "py" not found. Install Python from python.org
     echo and tick "Add python.exe to PATH" and "py launcher".
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
@@ -18,7 +18,7 @@ if not exist ".venv\Scripts\python.exe" (
     py -m venv .venv
     if errorlevel 1 (
         echo ERROR: could not create .venv
-        pause
+        if not defined NOPAUSE pause
         exit /b 1
     )
 )
@@ -28,17 +28,17 @@ if not exist ".venv\Scripts\python.exe" (
 if errorlevel 1 (
     echo.
     echo ERROR: package installation failed. See the messages above.
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
 ".venv\Scripts\python.exe" -c "import PySide6, playwright, cryptography; print(\"Packages OK\")"
 if errorlevel 1 (
     echo ERROR: packages did not import correctly.
-    pause
+    if not defined NOPAUSE pause
     exit /b 1
 )
 
 echo.
 echo Installation complete.
-pause
+if not defined NOPAUSE pause

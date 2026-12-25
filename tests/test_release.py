@@ -141,8 +141,10 @@ def test_wrong_key_keeps_the_old_license(owner, monkeypatch):
 def test_admin_window(owner, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     widgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    import license_admin
     from license_admin import LicenseAdmin
 
+    monkeypatch.setattr(license_admin, "get_machine_id", lambda: "OTHER")
     app = widgets.QApplication.instance() or widgets.QApplication([])
     window = LicenseAdmin(owner)
     window.create()
@@ -157,3 +159,33 @@ def test_admin_window(owner, monkeypatch):
     assert window.machine.text() == MACHINE
     window.search.setText("ไม่มี")
     assert window.table.rowCount() == 0 and window.selected() is None
+
+
+def test_admin_first_run(owner, tmp_path_factory, monkeypatch):
+    """Fresh PC: pick owner_tools, license this PC, copy the customer ZIP."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    import license_admin
+
+    monkeypatch.setattr(license_admin, "get_machine_id", lambda: MACHINE)
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    home = tmp_path_factory.mktemp("home")
+    window = license_admin.LicenseAdmin(home)
+    assert not window.create_button.isEnabled()
+    window.import_tools(home)
+    assert not window.create_button.isEnabled()
+    window.import_tools(owner / "owner_tools")
+    assert window.create_button.isEnabled()
+
+    window.customer.setText("Me")
+    window.machine.setText(MACHINE)
+    window.create()
+    assert (home / "license.json").exists()
+
+    window.copy_program()
+    assert "build_release" in window.message.text()
+    (home / "release").mkdir()
+    name = f"TicketAssistant_v{license_admin.APP_VERSION}.zip"
+    (home / "release" / name).write_bytes(b"zip")
+    window.copy_program()
+    assert app.clipboard().mimeData().urls()[0].fileName() == name

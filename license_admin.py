@@ -3,8 +3,10 @@
 Never ship this to customers. It holds no key: signing is done by
 owner_tools/generate_license.py, which stays on the owner's computer.
 """
+import shutil
 import sys
 from datetime import date, timedelta
+from pathlib import Path
 
 from PySide6.QtCore import QLocale, QMimeData, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
@@ -12,6 +14,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -28,7 +31,9 @@ from PySide6.QtWidgets import (
 )
 
 import issue_license
-from config.app_info import APP_NAME
+from config.app_info import APP_NAME, APP_VERSION
+from license.license_manager import LicenseManager
+from license.machine_id import get_machine_id
 
 ERRORS_TH = {
     "Customer name is empty": "กรุณาใส่ชื่อลูกค้า",
@@ -53,6 +58,7 @@ class LicenseAdmin(QMainWindow):
         self.setStyleSheet(STYLE)
         self._days_changed()
         self.reload()
+        self.check_tools()
 
     def _build(self):
         central = QWidget()
@@ -65,6 +71,25 @@ class LicenseAdmin(QMainWindow):
         title = QLabel("ออก License ลูกค้า")
         title.setObjectName("title")
         root.addWidget(title)
+
+        # Shown only until the owner's signing folder has been added.
+        self.tools_button = QPushButton(
+            "ยังไม่มีโฟลเดอร์ owner_tools กดที่นี่เพื่อเลือกจากเครื่องนี้"
+        )
+        self.tools_button.setObjectName("warn")
+        self.tools_button.clicked.connect(self.choose_tools)
+        root.addWidget(self.tools_button)
+
+        program_row = QHBoxLayout()
+        program_text = QLabel(
+            "ลูกค้าใหม่: ส่งไฟล์โปรแกรมให้ก่อน แล้วขอ Machine ID กลับมา"
+        )
+        self.program_button = QPushButton("คัดลอกไฟล์โปรแกรมส่งลูกค้า")
+        self.program_button.setObjectName("ghost")
+        self.program_button.clicked.connect(self.copy_program)
+        program_row.addWidget(program_text, 1)
+        program_row.addWidget(self.program_button)
+        root.addLayout(program_row)
 
         card = QFrame()
         card.setObjectName("card")
@@ -85,6 +110,13 @@ class LicenseAdmin(QMainWindow):
                 QApplication.clipboard().text().strip().upper()
             )
         )
+        this_pc = QPushButton("เครื่องนี้")
+        this_pc.setObjectName("ghost")
+        this_pc.setToolTip("ใส่ Machine ID ของเครื่องที่ใช้อยู่")
+        this_pc.clicked.connect(
+            lambda: self.machine.setText(get_machine_id())
+        )
+        grid.addWidget(this_pc, 1, 3)
         grid.addWidget(QLabel("ชื่อลูกค้า"), 0, 0)
         grid.addWidget(QLabel("Machine ID"), 0, 1)
         grid.addWidget(self.customer, 1, 0)
@@ -114,7 +146,7 @@ class LicenseAdmin(QMainWindow):
         days_row.addWidget(self.expire_label, 1)
         self.days.valueChanged.connect(self._days_changed)
         grid.addWidget(QLabel("ระยะเวลาใช้งาน"), 2, 0)
-        grid.addLayout(days_row, 3, 0, 1, 3)
+        grid.addLayout(days_row, 3, 0, 1, 4)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
 
@@ -195,6 +227,74 @@ class LicenseAdmin(QMainWindow):
         self.message.style().polish(self.message)
         self.message.show()
 
+    def check_tools(self):
+        tools = Path(self.root_dir) / "owner_tools"
+        ready = all(
+            (tools / name).is_file()
+            for name in ("private_key.pem", "generate_license.py")
+        )
+        self.tools_button.setVisible(not ready)
+        self.create_button.setEnabled(ready)
+        return ready
+
+    def choose_tools(self):
+        folder = QFileDialog.getExistingDirectory(
+            self, "เลือกโฟลเดอร์ owner_tools"
+        )
+        if folder:
+            self.import_tools(folder)
+
+    def import_tools(self, folder):
+        source = Path(folder)
+        for name in ("private_key.pem", "generate_license.py"):
+            if not (source / name).is_file():
+                self.show_message(f"ไม่พบ {name} ในโฟลเดอร์ที่เลือก", False)
+                return
+        target = Path(self.root_dir) / "owner_tools"
+        if target.exists():
+            self.show_message(
+                "มีโฟลเดอร์ owner_tools อยู่แล้วแต่ไฟล์ไม่ครบ "
+                f"กรุณาตรวจและคัดลอกไฟล์เอง: {target}", False
+            )
+            return
+        try:
+            shutil.copytree(source, target)
+        except OSError as ex:
+            self.show_message(f"คัดลอก owner_tools ไม่สำเร็จ: {ex}", False)
+            return
+        if self.check_tools():
+            self.show_message("พร้อมออก License แล้ว", True)
+
+    def copy_program(self):
+        path = (
+            Path(self.root_dir) / "release"
+            / f"TicketAssistant_v{APP_VERSION}.zip"
+        )
+        if not path.is_file():
+            self.show_message(
+                "ยังไม่มีไฟล์โปรแกรมลูกค้า ให้รัน build_release.bat ก่อน",
+                False,
+            )
+            return
+        self._copy_path(path)
+        self.show_message(
+            f"คัดลอก {path.name} แล้ว ไปวางในแชทหรืออัปโหลดขึ้น "
+            "Google Drive ได้เลย", True
+        )
+
+    def _copy_path(self, path):
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(path))])
+        QApplication.clipboard().setMimeData(data)
+
+    def _install_here(self, path):
+        """Use a license issued for this PC, without replacing a valid one."""
+        target = Path(self.root_dir) / "license.json"
+        if target.exists() and LicenseManager.validate().valid:
+            return False
+        shutil.copyfile(path, target)
+        return True
+
     def create(self):
         name = self.customer.text().strip()
         self.create_button.setEnabled(False)
@@ -211,10 +311,24 @@ class LicenseAdmin(QMainWindow):
         finally:
             self.create_button.setEnabled(True)
 
+        own = self.machine.text().strip().upper() == get_machine_id()
         self.customer.clear()
         self.machine.clear()
         self.search.clear()
         self.reload(select=path)
+        if own:
+            try:
+                installed = self._install_here(path)
+            except OSError as ex:
+                self.show_message(f"วาง license.json ไม่สำเร็จ: {ex}", False)
+                return
+            self.show_message(
+                "ออก License ให้เครื่องนี้แล้ว เปิด Ticket Assistant ได้เลย"
+                if installed else
+                "ออก License แล้ว แต่เครื่องนี้มี License ที่ยังใช้ได้อยู่ "
+                "จึงไม่ได้แทนที่ไฟล์เดิม", True
+            )
+            return
         self.show_message(
             f"ออก License ให้ {name} แล้ว ใช้ได้ถึง "
             f"{thai_date(date.fromisoformat(expire))}  "
@@ -283,9 +397,7 @@ class LicenseAdmin(QMainWindow):
     def copy_file(self):
         row = self.selected()
         if row:
-            data = QMimeData()
-            data.setUrls([QUrl.fromLocalFile(str(row["path"]))])
-            QApplication.clipboard().setMimeData(data)
+            self._copy_path(row["path"])
             self.show_message(
                 f"คัดลอก license.json ของ {row['customer']} แล้ว", True
             )
@@ -326,6 +438,9 @@ QPushButton#primary {
 }
 QPushButton#primary:hover { background: #0f46c0; }
 QPushButton#primary:disabled { background: #8aa5dd; }
+QPushButton#warn {
+    background: #ffd84a; border: none; min-height: 44px;
+}
 QPushButton#ghost, QPushButton#preset {
     background: white; border: 1px solid #b9c6de;
 }
