@@ -93,3 +93,14 @@ Still stops on purpose: login failure, round selection errors (so it never
 books a different round than requested), a zone priority that matches no zone,
 and anything after seats are held (confirmation step). A queue page is never
 reloaded.
+
+## Selling: customer release
+
+Version and product name live in `config/app_info.py`. On the owner's Windows PC:
+
+1. `build_release.bat` creates `release\TicketAssistant_v<version>.zip` (EXE, `run_chrome.bat`, the Thai guide and terms from `customer/`). It never includes a license or owner tools.
+2. The customer opens the EXE, copies the Machine ID and sends it to the seller.
+3. `make_customer_license.bat` issues a license bound to that machine under `issued_licenses\` (git-ignored). It needs `owner_tools/` and refuses `*`. Send only that `license.json`.
+
+Licenses valid on any machine (`*`) show as TEST LICENSE; customer licenses show the customer's name.
+`sales/index.html` is the sales page; set the prices and contact details there before using it.

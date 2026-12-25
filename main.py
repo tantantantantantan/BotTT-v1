@@ -1,9 +1,10 @@
 import sys
 
 from PySide6.QtCore import QLocale
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from license.license_manager import LicenseManager
+from ui.license_dialog import LicenseDialog
 from ui.main_window import MainWindow
 
 
@@ -20,13 +21,7 @@ def main():
     result = LicenseManager.validate()
 
     if not result.valid:
-        QMessageBox.critical(
-            None,
-            "License Error",
-            result.message
-            + "\n\nMachine ID:\n"
-            + result.machine_id,
-        )
+        LicenseDialog(result).exec()
         return 1
 
     window = MainWindow(result)

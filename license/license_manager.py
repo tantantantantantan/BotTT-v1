@@ -20,6 +20,7 @@ class LicenseResult:
     machine_id: str = ""
     expire_date: str = ""
     days_left: int = 0
+    is_test: bool = False
 
 
 class LicenseManager:
@@ -220,4 +221,6 @@ class LicenseManager:
             machine_id=machine,
             expire_date=expiry.isoformat(),
             days_left=days_left,
+            # Not bound to one machine = tester license, not a customer one.
+            is_test=licensed_machine in ("", "*"),
         )

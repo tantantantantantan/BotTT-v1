@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from bots.thaiticketmajor import ThaiTicketMajorBot
+from config.app_info import APP_NAME, APP_VERSION
 
 
 class UiSignals(QObject):
@@ -45,7 +46,7 @@ class MainWindow(QMainWindow):
         self.signals.finished.connect(self.on_finished)
         self.signals.failed.connect(self.on_failed)
 
-        self.setWindowTitle("Ticket Assistant v3.1.1 Fast Smart TESTER")
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.resize(980, 820)
         self.setMinimumSize(820, 760)
 
@@ -133,11 +134,13 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         titles.setSpacing(2)
 
-        title = QLabel("🎟️ Ticket Assistant Hybrid")
+        title = QLabel(f"🎟️ {APP_NAME}")
         title.setObjectName("title")
         titles.addWidget(title)
 
-        subtitle = QLabel("ThaiTicketMajor  •  v3.1.1 Fast Snapshot")
+        subtitle = QLabel(
+            f"ผู้ช่วยจองบัตรบน ThaiTicketMajor  •  v{APP_VERSION}"
+        )
         subtitle.setObjectName("subtitle")
         titles.addWidget(subtitle)
 
@@ -153,11 +156,19 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
 
+            if self.license_result.is_test:
+                owner = "🧪 TEST LICENSE"
+            else:
+                owner = self.license_result.customer or "LICENSE"
+                if len(owner) > 24:
+                    owner = owner[:23] + "…"
+
             license_info = QLabel(
-                f"🧪 TEST LICENSE  •  ถึง {expiry}  •  "
+                f"{owner}  •  ถึง {expiry}  •  "
                 f"เหลือ {self.license_result.days_left} วัน"
             )
             license_info.setObjectName("licenseInfo")
+            license_info.setTextFormat(Qt.TextFormat.PlainText)
             header.addWidget(
                 license_info, 0, Qt.AlignmentFlag.AlignVCenter
             )
@@ -592,7 +603,7 @@ class MainWindow(QMainWindow):
         self._set_running(True)
 
         self.append_log("=" * 48)
-        self.append_log("🎟️ TICKET ASSISTANT v3.1.1 FAST SMART TESTER")
+        self.append_log(f"🎟️ {APP_NAME.upper()} v{APP_VERSION}")
         self.append_log("=" * 48)
         self.append_log(f"Quantity : {self.quantity.value()}")
         self.append_log(

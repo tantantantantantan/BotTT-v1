@@ -15,3 +15,5 @@ ChromeProfile/
 *.rar
 *.zip
 .github-upload/
+issued_licenses/
+release/
