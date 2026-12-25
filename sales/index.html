@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="th"><head><meta charset="utf-8">
 <title>Ticket Assistant หน้าขาย</title>
-<meta name="claude:search" content="Thai sales landing page for Ticket Assistant, a Windows booking helper for ThaiTicketMajor. Shows a screenshot of the program, what it does and what the buyer does, plans, how to buy, limits and FAQ. Coral poster style with ticket shapes.">
+<meta name="claude:search" content="Thai sales landing page for Ticket Assistant, a Windows booking helper for ThaiTicketMajor. Shows a screenshot of the program, what it does and what the buyer does, the price, how to buy, limits and FAQ. Coral poster style with ticket shapes.">
 <meta name="viewport" content="width=device-width">
 <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@600&family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -25,7 +25,7 @@ ul{margin:12px 0 0;padding-left:1.2em}li{margin:6px 0}
 .plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px}
 .t{background:#fff;color:#2a0f1b;border-radius:10px;padding:24px 24px 20px;
  mask:radial-gradient(circle 12px at 0 62%,#0000 98%,#000) left/51% 100% no-repeat,radial-gradient(circle 12px at 100% 62%,#0000 98%,#000) right/51% 100% no-repeat}
-.price{font:600 32px/1.3 Kanit,sans-serif;margin-top:6px}
+.price{font:600 44px/1.3 Kanit,sans-serif;margin-top:6px}
 .steps{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:24px}
 .steps li{margin:0;border-top:3px solid var(--hot);padding-top:12px}
 .note{background:var(--sun);color:#2a0f1b}
@@ -34,21 +34,18 @@ details{border-bottom:1px solid var(--soft)}summary{min-height:52px;padding:12px
 <header class="band hero"><div class="in"><div>
 <h1>ผู้ช่วยจองบัตรคอนเสิร์ต บนเครื่องของคุณเอง</h1>
 <p>ตั้งรอบ โซน และช่วงราคาไว้ก่อน Ticket Assistant จะเฝ้าหน้าเว็บ ThaiTicketMajor และเลือกที่นั่งตามลำดับที่คุณกำหนด แล้วหยุดรอให้คุณตรวจและจ่ายเงินเอง</p>
-<a class="btn" href="#plans">ดูแพ็กเกจ</a></div>
+<a class="btn" href="#plans">ดูราคา</a></div>
 <img src="app.png" width="1960" height="1640" alt="หน้าจอโปรแกรม Ticket Assistant มีช่องใส่ลิงก์งาน จำนวนบัตร รอบ โซน และช่วงราคา">
 </div></header>
 <section class="band"><div class="in"><h2>โปรแกรมช่วยส่วนที่ต้องเร็ว ส่วนสำคัญยังเป็นของคุณ</h2>
 <div class="two"><div><h3>โปรแกรมทำให้</h3><ul>
 <li>เฝ้าหน้างานและกดเข้ารอบเมื่อเปิดขาย</li><li>ไล่หลายรอบตามลำดับที่ตั้งไว้</li><li>เลือกโซนตามลำดับ หรือเลือกตามช่วงราคา</li><li>เปลี่ยนโซนเมื่อที่นั่งไม่พอ</li><li>ลองใหม่เองเมื่อหน้าเลือกที่นั่งมีปัญหา</li><li>ติ๊กยอมรับเงื่อนไขของเว็บระหว่างจอง</li></ul></div>
 <div><h3>คุณทำเอง</h3><ul><li>Login บัญชีของคุณใน Chrome</li><li>ทำ CAPTCHA และยืนยันว่ายังอยู่หน้าจอ</li><li>รอคิวตามลำดับของเว็บ โปรแกรมไม่ลัดคิว</li><li>ตรวจรอบ ที่นั่ง และราคา</li><li>เลือกวิธีจ่ายและยืนยันการสั่งซื้อ</li></ul></div></div></div></section>
-<section class="band deep" id="plans"><div class="in"><h2>เลือกตามเวลาที่ต้องใช้</h2><div class="plans">
-<!-- แก้ราคาและจำนวนวันตรงนี้ -->
-<div class="t"><h3>7 วัน</h3><div class="price">รอกำหนดราคา</div><p>สำหรับงานเดียว 1 เครื่อง</p></div>
-<div class="t"><h3>30 วัน</h3><div class="price">รอกำหนดราคา</div><p>สำหรับหลายงานในเดือนเดียว 1 เครื่อง</p></div>
-<div class="t"><h3>90 วัน</h3><div class="price">รอกำหนดราคา</div><p>สำหรับคนดูคอนเสิร์ตบ่อย 1 เครื่อง</p></div>
+<section class="band deep" id="plans"><div class="in"><h2>ราคาโปรแกรม</h2><div class="plans">
+<div class="t"><h3>1 License ต่อ 1 เครื่อง</h3><p>ราคาเต็ม <s>1,500 บาท</s></p><div class="price">399 บาท</div><p>ผู้ขายแจ้งระยะเวลาใช้งานก่อนชำระเงิน</p></div>
 </div><p>ค่าโปรแกรมไม่รวมราคาบัตรและค่าธรรมเนียม</p></div></section>
 <section class="band"><div class="in"><h2>เริ่มใช้งาน</h2><ol class="steps">
-<li><h3>ติดต่อและรับไฟล์</h3><p>เลือกแพ็กเกจ แล้วรับไฟล์ ZIP จากผู้ขาย</p></li>
+<li><h3>ติดต่อและรับไฟล์</h3><p>ทักแชทเพจ ชำระเงิน แล้วรับไฟล์ ZIP</p></li>
 <li><h3>ส่ง Machine ID</h3><p>เปิดโปรแกรม กดคัดลอกรหัสเครื่อง แล้วส่งกลับมา</p></li>
 <li><h3>วางไฟล์ License</h3><p>นำ license.json ที่ได้รับไปวางข้างโปรแกรม</p></li>
 <li><h3>ลองเปิดก่อนวันจริง</h3><p>Login และตั้งค่าให้เรียบร้อยล่วงหน้า</p></li></ol></div></section>
@@ -63,6 +60,5 @@ details{border-bottom:1px solid var(--soft)}summary{min-height:52px;padding:12px
 <details><summary>ย้ายเครื่องได้ไหม</summary><p>1 License ผูกกับ 1 เครื่อง ถ้าเปลี่ยนเครื่องหรือลง Windows ใหม่ ต้องติดต่อผู้ขาย</p></details>
 </div></section>
 <footer class="band hero" id="contact"><div class="in" style="display:block"><h2 style="margin:0">ติดต่อสั่งซื้อ</h2>
-<!-- แก้ช่องทางติดต่อตรงนี้ -->
-<p>รอใส่ช่องทางติดต่อ เช่น LINE หรือ Facebook</p></div></footer>
+<p>ทักแชทเพจ Facebook: Smart Office Tools</p></div></footer>
 </body></html>

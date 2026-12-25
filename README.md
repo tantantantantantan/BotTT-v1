@@ -103,4 +103,6 @@ Version and product name live in `config/app_info.py`. On the owner's Windows PC
 3. `make_customer_license.bat` issues a license bound to that machine under `issued_licenses\` (git-ignored). It needs `owner_tools/` and refuses `*`. Send only that `license.json`.
 
 Licenses valid on any machine (`*`) show as TEST LICENSE; customer licenses show the customer's name.
-`sales/index.html` is the sales page; set the prices and contact details there before using it.
+`sales/index.html` is the sales page. `sales/ads/` holds the Facebook images (`node sales/ads/render.cjs` re-renders them) and captions.
+
+`run_license_admin.bat` opens the owner-only window (`license_admin.py`) for issuing, renewing and finding licenses; it does the same job as `make_customer_license.bat`. Each new license is checked against `license/public_key.py` before it is saved. Never send it, `owner_tools/` or `issued_licenses/` to customers.

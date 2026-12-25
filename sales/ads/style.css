@@ -1,0 +1,6 @@
+@import url("https://fonts.googleapis.com/css2?family=Kanit:wght@500;600;700&family=Sarabun:wght@500;700&display=block");
+*{box-sizing:border-box;margin:0}
+body{width:1080px;height:1350px;overflow:hidden;position:relative;font:500 32px/1.45 Sarabun,sans-serif;color:#0b1f4b}
+h1,h2,b,.k{font-family:Kanit,sans-serif}
+.brand{position:absolute;left:64px;top:52px;font:700 34px Kanit}.brand i{font-style:normal;color:#14994a}.brand u{text-decoration:none;color:#1557e6}
+.robot{position:absolute}
