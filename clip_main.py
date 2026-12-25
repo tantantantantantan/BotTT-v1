@@ -1,6 +1,6 @@
 import sys
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLocale, QTimer
 from PySide6.QtWidgets import QApplication
 
 from clip.window import ClipWindow
@@ -24,6 +24,7 @@ def main():
         result = dialog.result_license
     window = ClipWindow(result)
     window.show()
+    QTimer.singleShot(0, window.ask_missing_key)
     return app.exec()
 
 

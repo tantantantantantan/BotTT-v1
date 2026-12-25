@@ -14,13 +14,20 @@ from config.products import PRODUCTS
 
 ROOT = Path(__file__).resolve().parent
 EXTRA = {"ticket": ["run_chrome.bat"]}
+# Named one by one: an update unpacked over an older folder leaves old PDFs.
+MANUALS = {
+    "ticket": ["1-คู่มือติดตั้ง.pdf", "2-คู่มือใช้งาน.pdf"],
+    "clip": [
+        "1-คู่มือติดตั้ง.pdf", "2-คู่มือใช้งาน.pdf", "3-คู่มือขอ API Key.pdf",
+    ],
+}
 
 
 def pack(product, exe, root=ROOT):
     files = [exe] + [root / name for name in EXTRA.get(product.key, [])]
-    manuals = sorted((root / "customer" / product.key).glob("*.pdf"))
-    if len(manuals) < 2:
-        raise RuntimeError(f"Manuals are missing for {product.key}")
+    manuals = [
+        root / "customer" / product.key / name for name in MANUALS[product.key]
+    ]
     folder = f"{product.exe}_v{product.version}"
     target = root / "release" / product.zip_name
     target.parent.mkdir(exist_ok=True)

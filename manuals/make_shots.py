@@ -12,6 +12,7 @@ from PySide6.QtGui import QFont  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from clip import providers  # noqa: E402
+from clip.key_dialog import KeyDialog  # noqa: E402
 from clip.secret_store import Settings  # noqa: E402
 from clip.window import ClipWindow  # noqa: E402
 from config.products import CLIP, TICKET  # noqa: E402
@@ -43,15 +44,12 @@ window = ClipWindow(
     LicenseResult(True, "", customer="name@example.com"),
     Settings(folder / "s.json"), folder,
 )
+providers.OpenRouter.spending = lambda _: (1.85, 3.15)
 window.name_edit.setText("vitamin C serum in a glass bottle")
-window.detail_edit.setText("orange liquid, fresh orange slices around it")
-window.key_edit.setText("your-free-key")
-shot(window, "clip_free.png")
-window._set_mode("paid")
-window.key_edit.setText("your-paid-key")
-shot(window, "clip_paid.png")
-window.model_box.setCurrentIndex(window.model_box.findData(
-    next(m.id for m in providers.PAID_MODELS if m.service == "google")
-))
-window.key_edit.setText("your-google-key")
-shot(window, "clip_google.png")
+window.detail_edit.setText("orange liquid, light texture, not sticky")
+window.settings.set_key("sk-or-example")
+window._show_key_state()
+window._show_spending("\nเดือนนี้ใช้ไป $1.85  •  วงเงินคีย์เหลือ $3.15")
+shot(window, "clip.png")
+dialog = KeyDialog(window.settings, window)
+shot(dialog, "clip_key.png")

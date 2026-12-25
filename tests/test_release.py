@@ -253,6 +253,7 @@ def test_customer_zip_holds_only_program_and_manuals(tmp_path):
 
     repo = Path(build_release.__file__).parent
     shutil.copytree(repo / "customer", tmp_path / "customer")
+    (tmp_path / "customer" / "clip" / "3-old.pdf").write_bytes(b"old")
     shutil.copy(repo / "run_chrome.bat", tmp_path)
     for product in PRODUCTS:
         assert (repo / f"{product.exe}_release.spec").exists()
@@ -262,10 +263,7 @@ def test_customer_zip_holds_only_program_and_manuals(tmp_path):
         names = {Path(n).name for n in zipfile.ZipFile(target).namelist()}
         assert names == {
             exe.name, "1-คู่มือติดตั้ง.pdf", "2-คู่มือใช้งาน.pdf",
-            *([
-                "3-คู่มือขอ API Key ตัวฟรี.pdf",
-                "4-คู่มือขอ API Key จาก Google.pdf",
-            ] if product is CLIP else []),
+            *(["3-คู่มือขอ API Key.pdf"] if product is CLIP else []),
             *build_release.EXTRA.get(product.key, []),
         }
 

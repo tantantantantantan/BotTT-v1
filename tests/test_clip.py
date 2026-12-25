@@ -61,49 +61,6 @@ def finish(provider, job, target, **kwargs):
     )
 
 
-def test_free_clip(tmp_path):
-    session = FakeSession(
-        Reply({"id": "f1", "task_status": "PROCESSING"}),
-        Reply({"task_status": "PROCESSING"}),
-        requests.ConnectionError(),
-        Reply({"task_status": "SUCCESS",
-               "video_result": [{"url": "https://files.example/x.mp4"}]}),
-        Reply(body=MP4),
-    )
-    provider = providers.FreeProvider(" key ", session)
-    job = provider.submit(providers.ClipRequest("hello", "1:1", 10))
-    path = finish(provider, job, tmp_path / "out" / "a.mp4")
-
-    body = session.calls[0][2]["json"]
-    assert body["model"] == "cogvideox-flash" and body["duration"] == 10
-    assert body["size"] == "1024x1024" and "image_url" not in body
-    assert providers.mp4_seconds(path) == 10
-    # The key is never sent to the public file host.
-    assert "headers" not in session.calls[-1][2]
-    assert [p.name for p in path.parent.iterdir()] == ["a.mp4"]
-
-
-def test_paid_clip_with_picture(tmp_path):
-    picture = tmp_path / "p.png"
-    picture.write_bytes(b"png")
-    session = FakeSession(
-        Reply({"id": "j1", "status": "pending"}, 202),
-        Reply({"status": "completed",
-               "unsigned_urls": [JOB + "/content?index=0"]}),
-        Reply(body=MP4),
-    )
-    provider = providers.PaidProvider("k", session=session)
-    job = provider.submit(
-        providers.ClipRequest("hello", "9:16", 10, image=str(picture))
-    )
-    finish(provider, job, tmp_path / "a.mp4")
-    body = session.calls[0][2]["json"]
-    assert (body["aspect_ratio"], body["duration"]) == ("9:16", 10)
-    url = body["frame_images"][0]["image_url"]["url"]
-    assert base64.b64decode(url.split(",")[1]) == b"png"
-    assert all(c[2]["allow_redirects"] is False for c in session.calls)
-
-
 @pytest.mark.parametrize("url", [
     "https://evil.example/api/v1/videos/x", "http://openrouter.ai/api/v1/videos/x",
     "https://openrouter.ai.evil.example/api/v1/videos/x",
@@ -112,7 +69,7 @@ def test_paid_clip_with_picture(tmp_path):
 def test_paid_key_stays_with_openrouter(url):
     session = FakeSession()
     with pytest.raises(providers.ClipError):
-        providers.PaidProvider("k", session=session).open_download(url)
+        providers.OpenRouter("k", session=session).open_download(url)
     assert not session.calls
 
 
@@ -120,7 +77,7 @@ def test_paid_key_stays_with_openrouter(url):
 def test_submit_is_sent_once(failure):
     session = FakeSession(failure)
     with pytest.raises(providers.ClipError):
-        providers.PaidProvider("k", session=session).submit(
+        providers.OpenRouter("k", session=session).submit(
             providers.ClipRequest("x")
         )
     assert len(session.calls) == 1
@@ -133,36 +90,32 @@ def test_submit_is_sent_once(failure):
 def test_errors_are_explained(code, text):
     session = FakeSession(Reply({"error": {"message": "bad size"}}, code))
     with pytest.raises(providers.ClipError, match=text):
-        providers.PaidProvider("k", session=session).submit(
+        providers.OpenRouter("k", session=session).submit(
             providers.ClipRequest("x")
         )
 
 
-def test_broken_download_leaves_nothing(tmp_path):
-    ready = {"task_status": "SUCCESS",
-             "video_result": [{"url": "https://files.example/x"}]}
-    session = FakeSession(Reply(ready), Reply(body=b"<html>not a video"))
-    with pytest.raises(providers.ClipError):
-        finish(providers.FreeProvider("k", session), "j", tmp_path / "a.mp4")
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_prompts():
-    text = prompts.build(0, "my {detail} soap", "handmade")
-    assert "my {detail} soap" in text and "Handmade." in text
-    for index in range(len(prompts.TEMPLATES) - 1):
-        assert prompts.DEFAULT_NAME in prompts.build(index)
-    assert prompts.build(len(prompts.TEMPLATES) - 1, "x", "y") == ""
-
-
 def test_live_prices(monkeypatch):
-    model = providers.PAID_MODELS[0]
-    monkeypatch.setattr(model, "price", 1.0)
-    session = FakeSession(Reply({"data": [
-        {"id": model.id, "pricing_skus": {model.price_key: "4"}}]}))
+    model = providers.MODELS[1]
+    for quality in model.qualities:
+        monkeypatch.setattr(quality, "price", 1.0)
+    session = FakeSession(Reply({"data": [{
+        "id": model.id,
+        "pricing_skus": {q.price_key: "4" for q in model.qualities},
+    }]}))
     assert providers.refresh_prices(session)
-    assert model.cost(10) == pytest.approx(0.4)
+    assert [q.price for q in model.qualities] == [0.04, 0.04]
     assert not providers.refresh_prices(FakeSession(requests.Timeout()))
+
+
+def test_spending():
+    session = FakeSession(
+        Reply({"data": {"usage_monthly": 1.5, "limit_remaining": None}}),
+        Reply({"data": {"usage_monthly": 2, "limit_remaining": 3}}),
+    )
+    provider = providers.OpenRouter("k", session=session)
+    assert provider.spending() == (1.5, None)
+    assert provider.spending() == (2.0, 3.0)
 
 
 @pytest.fixture
@@ -173,6 +126,9 @@ def window(tmp_path, monkeypatch):
 
     app = widgets.QApplication.instance() or widgets.QApplication([])
     monkeypatch.setattr(providers, "refresh_prices", lambda *_: False)
+    monkeypatch.setattr(
+        providers.OpenRouter, "spending", lambda _: (1.5, 3.25)
+    )
     win = ClipWindow(None, Settings(tmp_path / "s.json"), tmp_path / "clips")
 
     def wait():
@@ -185,32 +141,12 @@ def window(tmp_path, monkeypatch):
     return win
 
 
-def test_window_switch_keeps_both_keys(window, tmp_path):
-    window.key_edit.setText("free-key")
-    window._set_mode("paid")
-    assert window.key_edit.text() == ""
-    window.key_edit.setText("paid-key")
-    window._set_mode("free")
-    assert window.key_edit.text() == "free-key"
-    again = Settings(tmp_path / "s.json")
-    assert again.get_key("paid") == "paid-key"
-    assert "paid-key" not in (tmp_path / "s.json").read_text()
-
-
 def test_window_keeps_edited_prompt(window):
     window.name_edit.setText("soap")
     assert "soap" in window.prompt_edit.toPlainText()
     window.prompt_edit.setPlainText("my own words")
     window.name_edit.setText("shoes")
     assert window.prompt_edit.toPlainText() == "my own words"
-
-
-def test_window_limits_shapes_to_the_model(window):
-    window._set_mode("paid")
-    window.ratio_group.button(1).setChecked(True)
-    window.model_box.setCurrentIndex(1)
-    assert window.ratio() == "9:16"
-    assert not window.ratio_group.button(1).isEnabled()
 
 
 def test_window_recovers_a_paid_clip(window, monkeypatch):
@@ -220,11 +156,11 @@ def test_window_recovers_a_paid_clip(window, monkeypatch):
     )
     monkeypatch.setattr(providers.requests, "Session", lambda: session)
     monkeypatch.setattr(providers, "_wait", lambda *_: None)
+    monkeypatch.setattr(window, "edit_key", lambda: False)
     window.create()
-    assert "API Key" in window.status.text()
+    assert not session.calls
 
-    window._set_mode("paid")
-    window.key_edit.setText("k")
+    window.settings.set_key("k")
     window.create()
     window.wait()
     assert window.settings.get("pending") == {"mode": "paid", "job": "j1"}
@@ -245,91 +181,9 @@ def test_window_recovers_a_paid_clip(window, monkeypatch):
 def test_broken_settings_file(tmp_path):
     (tmp_path / "s.json").write_text("{oops")
     settings = Settings(tmp_path / "s.json")
-    assert settings.get_key("free") == ""
+    assert settings.get_key() == ""
     settings.set("ratio", "1:1")
     assert json.loads((tmp_path / "s.json").read_text()) == {"ratio": "1:1"}
-
-
-GOOGLE = "https://generativelanguage.googleapis.com/v1beta"
-
-
-def google_done(**video):
-    return Reply({"status": "completed", "steps": [
-        {"type": "model_output", "content": [{"type": "video", **video}]},
-    ]})
-
-
-def test_google_clip(tmp_path):
-    picture = tmp_path / "p.jpg"
-    picture.write_bytes(b"jpg")
-    session = FakeSession(
-        Reply({"id": "g1", "status": "in_progress"}),
-        Reply({"status": "in_progress"}),
-        google_done(uri=GOOGLE + "/files/abc:download?alt=media"),
-        Reply(code=302), Reply(body=MP4),
-    )
-    session.replies[3].headers = {"Location": "https://files.example/x"}
-    provider = providers.GoogleProvider("k", session=session)
-    job = provider.submit(
-        providers.ClipRequest("hello", "9:16", 10, image=str(picture))
-    )
-    finish(provider, job, tmp_path / "a.mp4")
-    first = session.calls[0]
-    assert first[1] == GOOGLE + "/interactions"
-    assert first[2]["headers"]["x-goog-api-key"] == "k"
-    assert first[2]["json"]["response_format"]["duration"] == "10s"
-    assert first[2]["json"]["input"][1] == {
-        "type": "image", "mime_type": "image/jpeg",
-        "data": base64.b64encode(b"jpg").decode(),
-    }
-    assert session.calls[3][1] == GOOGLE + "/files/abc:download?alt=media"
-    assert "headers" not in session.calls[4][2]
-
-
-def test_google_inline_clip_and_refusal(tmp_path):
-    data = base64.b64encode(MP4).decode()
-    provider = providers.GoogleProvider("k", session=FakeSession(
-        google_done(data=data),
-        Reply({"status": "completed", "steps": []}),
-        Reply({"status": "failed", "errors": [{"message": "blocked"}]}),
-    ))
-    path = finish(provider, "g1", tmp_path / "a.mp4")
-    assert providers.mp4_seconds(path) == 10
-    for text in ("Google", "blocked"):
-        with pytest.raises(providers.ClipError, match=text):
-            provider.poll("g1")
-
-
-def test_google_key_stays_with_google_and_errors():
-    # The exact shape the live service returns for a wrong key.
-    session = FakeSession(Reply([{"error": {
-        "code": 400, "status": "INVALID_ARGUMENT",
-        "message": "API key not valid. Please pass a valid API key."}}], 400))
-    provider = providers.GoogleProvider("k", session=session)
-    with pytest.raises(providers.ClipError, match="API Key ไม่ถูกต้อง") as ex:
-        provider.submit(providers.ClipRequest("x"))
-    assert ex.value.code == 401
-    with pytest.raises(providers.ClipError):
-        provider.open_download("https://evil.example/files/abc")
-    assert len(session.calls) == 1
-
-
-def test_window_keeps_each_service_key_apart(window):
-    window._set_mode("paid")
-    window.key_edit.setText("router-key")
-    index = [m.service for m in providers.PAID_MODELS].index("google")
-    window.model_box.setCurrentIndex(index)
-    assert window.key_edit.text() == "" and "0.70" in window.mode_hint.text()
-    window.key_edit.setText("google-key")
-    provider = window._provider(window.service())
-    assert isinstance(provider, providers.GoogleProvider)
-    assert provider.key == "google-key"
-    assert window._provider("paid").key == "router-key"
-    window.model_box.setCurrentIndex(0)
-    assert window.key_edit.text() == "router-key"
-    window._set_mode("free")
-    window._set_mode("paid")
-    assert window.settings.get_key("google") == "google-key"
 
 
 SHOPEE = (
@@ -405,12 +259,12 @@ def test_window_link_fills_name_and_picture(window, monkeypatch):
     window._on_product(SHOPEE, *product_link.fetch(SHOPEE))
     assert window.name_edit.text() == "Fish Oil"
     text = window.prompt_edit.toPlainText()
-    assert "Fish Oil" in text and "in the picture" in text
+    assert "Fish Oil" in text and "supplied picture" in text
     request = providers.ClipRequest("x", image=window.image_path)
     assert request.image_data_url().startswith("data:image/jpeg")
 
     window.set_image("")
-    assert "in the picture" not in window.prompt_edit.toPlainText()
+    assert "supplied picture" not in window.prompt_edit.toPlainText()
     window.link = SHOPEE
     window.name_edit.setText(SHOPEE)
     window._on_product(SHOPEE, "Fish Oil", b"not a picture")
@@ -429,34 +283,122 @@ def test_window_pastes_a_copied_picture(window):
     assert QImage(window.image_path).width() == 1920
 
 
-def test_window_never_sends_a_key_to_the_wrong_service(window, monkeypatch):
-    monkeypatch.setattr(window, "_start", lambda *_a, **_k: pytest.fail())
-    window.key_edit.setText("AQ.fake")
-    window.create()
-    assert window.service() == "google" and window.mode == "paid"
-    assert window.key_edit.text() == "AQ.fake"
-    assert window.settings.get_key("free") == ""
-    assert "ยังไม่ได้สร้างคลิป" in window.status.text()
-    window.free_button.click()
-    assert window.mode == "free" and "Google" not in window.status.text()
-    window.key_edit.setText("sk-or-fake")
-    window.create()
-    assert window.service() == "paid"
-    assert window.settings.get_key("google") == "AQ.fake"
+@pytest.mark.parametrize("model", providers.MODELS, ids=lambda m: m.id)
+def test_clip_with_picture(tmp_path, model):
+    picture = tmp_path / "p.jpg"
+    picture.write_bytes(b"jpg")
+    session = FakeSession(
+        Reply({"id": "j1", "status": "pending"}, 202),
+        requests.ConnectionError(),
+        Reply({"status": "completed",
+               "unsigned_urls": [JOB + "/content?index=0"]}),
+        Reply(body=MP4),
+    )
+    provider = providers.OpenRouter("k", model, session)
+    job = provider.submit(
+        providers.ClipRequest("hello", "9:16", 10, image=str(picture))
+    )
+    path = finish(provider, job, tmp_path / "out" / "a.mp4")
+    assert providers.mp4_seconds(path) == 10
+    assert [p.name for p in path.parent.iterdir()] == ["a.mp4"]
+    body = session.calls[0][2]["json"]
+    assert (body["aspect_ratio"], body["duration"]) == ("9:16", 10)
+    # Packshots only guide the clip, unless the model cannot do that.
+    used, other = "input_references", "frame_images"
+    if not model.reference:
+        used, other = other, used
+    url = body[used][0]["image_url"]["url"]
+    assert base64.b64decode(url.split(",")[1]) == b"jpg"
+    assert other not in body
+    assert ("generate_audio" in body) == model.sound
+    assert all(c[2]["allow_redirects"] is False for c in session.calls)
 
 
-def test_free_limits():
-    bad = Reply({"error": {"code": "1210", "message": "duration"}}, 400)
-    session = FakeSession(bad, Reply({"id": "f1"}))
-    provider = providers.FreeProvider("k", session)
-    assert provider.submit(providers.ClipRequest("x")) == "f1"
-    assert "duration" not in session.calls[1][2]["json"]
-    with pytest.raises(providers.ClipError, match="512"):
-        provider.submit(providers.ClipRequest("x" * 513))
-    assert len(session.calls) == 2
+def test_broken_download_leaves_nothing(tmp_path):
+    session = FakeSession(
+        Reply({"status": "completed", "unsigned_urls": [JOB + "/content"]}),
+        Reply(body=b"<html>not a video"),
+    )
+    with pytest.raises(providers.ClipError):
+        finish(providers.OpenRouter("k", session=session), "j",
+               tmp_path / "a.mp4")
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_every_template_fits_the_free_limit():
-    for index in range(len(prompts.TEMPLATES)):
-        text = prompts.build(index, "n" * 90, "", picture=True)
-        assert len(text) <= providers.FreeProvider.MAX_PROMPT
+@pytest.mark.parametrize("seconds", [5, 10])
+def test_templates_fill_the_clip(seconds):
+    for index, template in enumerate(prompts.TEMPLATES[:-1]):
+        text = prompts.build(
+            index, "my {detail} soap", "handmade", "reference", seconds, "ดี"
+        )
+        assert "my {detail} soap" in text and "Handmade." in text
+        assert f"-{seconds}s]" in text and "[0-" in text
+        assert ('"ดี"' in text) == bool(template.voice)
+        assert '"ดี"' not in prompts.build(index, speech="ดี", sound=False)
+        assert prompts.DEFAULT_NAME in prompts.build(index)
+    assert prompts.build(len(prompts.TEMPLATES) - 1, "x", "y") == ""
+
+
+def test_window_form_changes_the_prompt(window):
+    def text():
+        return window.prompt_edit.toPlainText()
+
+    window.model_box.setCurrentIndex(3)
+    window.speech_edit.setText("ลองดูนะ")
+    assert "ลองดูนะ" in text() and "10s]" in text()
+    window.seconds_box.setCurrentIndex(1)
+    assert "10s]" not in text()
+    window.sound_box.setChecked(False)
+    assert "ลองดูนะ" not in text() and not window.speech_edit.isEnabled()
+    window.model_box.setCurrentIndex(0)  # always has sound, two shapes
+    assert window.sound_box.isChecked() and "ลองดูนะ" in text()
+    assert not window.ratio_group.button(1).isEnabled()
+
+
+def test_key_popup(window, monkeypatch):
+    from clip.key_dialog import KeyDialog
+
+    assert window.key_button.text() == "ใส่ API Key"
+    dialog = KeyDialog(window.settings)
+    for wrong in ("", "AQ.google", "sk-or-a b"):
+        dialog.key_edit.setText(wrong)
+        dialog.save()
+        assert "sk-or-" in dialog.error.text()
+    assert window.settings.get_key() == ""
+    dialog.key_edit.setText(" sk-or-one ")
+    dialog.save()
+    assert window.settings.get_key() == "sk-or-one"
+
+    dialog = KeyDialog(window.settings)
+    assert dialog.key_edit.text() == "sk-or-one"
+    dialog.key_edit.setText("sk-or-two")
+    dialog.reject()
+    assert window.settings.get_key() == "sk-or-one"
+    monkeypatch.setattr(KeyDialog, "exec", lambda self: None)
+    assert window.edit_key() and "แก้ไข" in window.key_button.text()
+    dialog.delete()
+    assert not window.edit_key()
+
+
+def test_old_settings_are_cleaned(tmp_path):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({
+        "key_free": "x", "key_google": "y", "ratio": "1:1",
+        "pending": {"mode": "google", "job": "g"},
+    }))
+    assert Settings(path).data == {"ratio": "1:1"}
+    assert json.loads(path.read_text()) == {"ratio": "1:1"}
+
+
+def test_window_cost_control(window):
+    window.model_box.setCurrentIndex(0)
+    assert "$0.70" in window.create_button.text()
+    window.quality_box.setCurrentIndex(1)
+    window.seconds_box.setCurrentIndex(1)
+    assert "$0.12" in window.create_button.text()
+    assert window.quality().resolution == "360p"
+    window._show_spending("\nเดือนนี้ใช้ไป $1.50")
+    assert "43 คลิป" in window.cost_hint.text().replace("ราว ", "")
+    assert "$1.50" in window.cost_hint.text()
+    window.model_box.setCurrentIndex(2)  # has one quality only
+    assert window.quality().resolution == "720p"

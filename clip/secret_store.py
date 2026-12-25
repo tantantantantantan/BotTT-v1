@@ -60,6 +60,13 @@ class Settings:
         except (OSError, ValueError):
             self.data = {}
 
+        # Versions before 1.4 also stored keys of services no longer used.
+        for name in ("key_free", "key_google"):
+            if name in self.data:
+                self.set(name, None)
+        if (self.get("pending") or {}).get("mode", "paid") != "paid":
+            self.set("pending", None)
+
     def get(self, name, default=None):
         return self.data.get(name, default)
 
@@ -73,11 +80,11 @@ class Settings:
         draft.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
         os.replace(draft, self.path)
 
-    def get_key(self, mode):
+    def get_key(self):
         try:
-            return unprotect(self.data["key_" + mode])
+            return unprotect(self.data["key_paid"])
         except Exception:
             return ""
 
-    def set_key(self, mode, value):
-        self.set("key_" + mode, protect(value) if value else None)
+    def set_key(self, value):
+        self.set("key_paid", protect(value) if value else None)
