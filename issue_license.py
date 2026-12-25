@@ -1,16 +1,16 @@
-"""Owner helper: check the inputs, then call owner_tools/generate_license.py.
+"""Owner helper: create, check and list customer licenses.
 
-Contains no key and signs nothing itself. Used by license_admin.py.
+Contains no key; it signs with owner_tools/private_key.pem on the owner's PC.
 """
 import hashlib
 import json
 import os
 import re
-import subprocess
-import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+import owner_key
+from config.products import by_id
 from license.license_manager import LicenseManager
 
 ROOT = Path(__file__).resolve().parent
@@ -23,101 +23,67 @@ def parse_inputs(email, days, today=None):
     """days=None means sold outright. Returns (email, expire date)."""
     email = email.strip().lower()
     if not EMAIL_RE.fullmatch(email):
-        raise ValueError("Email is not valid")
+        raise ValueError("กรุณาใส่อีเมลลูกค้าให้ถูกต้อง เช่น name@example.com")
     if days is None:
         return email, LicenseManager.LIFETIME.isoformat()
     if not 1 <= int(days) <= 9999:
-        raise ValueError("Days must be from 1 to 9999")
+        raise ValueError("จำนวนวันต้องอยู่ระหว่าง 1 ถึง 9999")
     # A license is valid through its expire date, so today counts as day 1.
     expire = (today or date.today()) + timedelta(days=int(days) - 1)
     return email, expire.isoformat()
 
 
-def verify(path, email, expire):
-    """Read the license back and check it the way the customer's program will."""
-    document = json.loads(Path(path).read_text(encoding="utf-8"))
-    payload = document["payload"]
-    try:
-        LicenseManager._verify_signature(payload, document["signature"])
-    except Exception:
-        raise RuntimeError(
-            "Signature does not match license/public_key.py. "
-            "Is owner_tools/private_key.pem the right key?"
-        )
-    expected = {
-        "product": LicenseManager.PRODUCT,
+def folder_name(product, email, expire):
+    """Readable and safe on Windows; the hash keeps similar emails apart."""
+    safe = re.sub(r"[^A-Za-z0-9.-]", "_", email)[:60]
+    digest = hashlib.sha256(email.encode("utf-8")).hexdigest()[:8]
+    return f"{product.key}_{safe}_{digest}_{expire}"
+
+
+def issue(product, email, days=None, root=ROOT):
+    """Create one license for one program. Returns (path, expire date)."""
+    email, expire = parse_inputs(email, days)
+    payload = {
+        "product": product.id,
         "customer": email,
         "machine_id": ANY_MACHINE,
         "expire_date": expire,
     }
-    for name, value in expected.items():
-        if payload.get(name) != value:
-            raise RuntimeError(f"License has a wrong {name}")
+    document = {"payload": payload, "signature": owner_key.sign(root, payload)}
+    try:
+        LicenseManager._verify_signature(payload, document["signature"])
+    except Exception:
+        raise RuntimeError("คีย์ไม่ตรงกับโปรแกรมที่ขาย กรุณารัน SETUP.bat ใหม่")
 
-
-def folder_name(email, expire):
-    """Readable and safe on Windows; the hash keeps similar emails apart."""
-    safe = re.sub(r"[^A-Za-z0-9.-]", "_", email)[:60]
-    digest = hashlib.sha256(email.encode("utf-8")).hexdigest()[:8]
-    return f"{safe}_{digest}_{expire}"
-
-
-def issue(email, days=None, root=ROOT):
-    """Create and verify one license. Returns (path, expire date)."""
-    email, expire = parse_inputs(email, days)
-    tools = Path(root) / "owner_tools"
-    for name in ("private_key.pem", "generate_license.py"):
-        if not (tools / name).exists():
-            raise RuntimeError(f"owner_tools/{name} not found")
-
-    folder = Path(root) / "issued_licenses" / folder_name(email, expire)
+    folder = (
+        Path(root) / "issued_licenses" / folder_name(product, email, expire)
+    )
     folder.mkdir(parents=True, exist_ok=True)
     output = folder / "license.json"
-    # Build in a temporary name: a failure never damages an issued license.
     draft = folder / "license.new.json"
-    draft.unlink(missing_ok=True)
-    try:
-        done = subprocess.run(
-            [
-                sys.executable, "generate_license.py",
-                "--customer", email,
-                "--machine", ANY_MACHINE,
-                "--expire", expire,
-                "--output", str(draft),
-            ],
-            cwd=tools,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if done.returncode or not draft.exists():
-            detail = (done.stderr or done.stdout).strip()[-600:]
-            raise RuntimeError(f"generate_license.py failed\n{detail}")
-        verify(draft, email, expire)
-        os.replace(draft, output)
-    finally:
-        draft.unlink(missing_ok=True)
-        if not any(folder.iterdir()):
-            folder.rmdir()
+    draft.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    os.replace(draft, output)
     return output, expire
 
 
 def list_issued(root=ROOT):
-    """Issued licenses, soonest expiry first. Unreadable files are skipped."""
+    """Issued licenses, newest first. Unreadable files are skipped."""
     rows = []
     for path in (Path(root) / "issued_licenses").glob("*/license.json"):
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
             payload = document["payload"]
             rows.append({
+                "product": by_id(payload["product"]),
                 "customer": str(payload["customer"]),
                 "expire": date.fromisoformat(payload["expire_date"]),
                 "path": path,
                 "code": LicenseManager.encode_code(document),
+                "issued": path.stat().st_mtime,
             })
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return sorted(rows, key=lambda row: row["expire"])
+    rows = [row for row in rows if row["product"]]
+    return sorted(rows, key=lambda row: row["issued"], reverse=True)

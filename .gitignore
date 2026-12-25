@@ -6,6 +6,7 @@ build/
 dist/
 owner_tools/
 license.json
+license_clip.json
 *.pem
 *.key
 .env

@@ -1,9 +1,8 @@
 """Owner-only window for issuing customer licenses.
 
-Never ship this to customers. It holds no key: signing is done by
-owner_tools/generate_license.py, which stays on the owner's computer.
+Never ship this to customers. It holds no key: signing uses
+owner_tools/private_key.pem, which stays on the owner's computer.
 """
-import shutil
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -22,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -31,12 +31,10 @@ from PySide6.QtWidgets import (
 )
 
 import issue_license
-from config.app_info import APP_NAME, APP_VERSION
+import owner_key
+from config.products import PRODUCTS
 from license.license_manager import LicenseManager
 
-ERRORS_TH = {
-    "Email is not valid": "กรุณาใส่อีเมลลูกค้าให้ถูกต้อง เช่น name@example.com",
-}
 LIFETIME = 0
 
 
@@ -50,13 +48,13 @@ class LicenseAdmin(QMainWindow):
         self.root_dir = root
         self.rows = []
         self.last_path = None
-        self.setWindowTitle(f"{APP_NAME} - ออก License (เจ้าของเท่านั้น)")
-        self.resize(940, 720)
+        self.setWindowTitle("ออก License (เจ้าของเท่านั้น)")
+        self.resize(960, 780)
         self._build()
         self.setStyleSheet(STYLE)
         self._days_changed()
         self.reload()
-        self.check_tools()
+        self.check_key()
 
     def _build(self):
         central = QWidget()
@@ -72,22 +70,25 @@ class LicenseAdmin(QMainWindow):
 
         # Shown only until the owner's signing folder has been added.
         self.tools_button = QPushButton(
-            "ยังไม่มีโฟลเดอร์ owner_tools กดที่นี่เพื่อเลือกจากเครื่องนี้"
+            "ยังไม่พร้อมออกรหัส กดที่นี่เพื่อตั้งค่าคีย์"
         )
         self.tools_button.setObjectName("warn")
-        self.tools_button.clicked.connect(self.choose_tools)
+        self.tools_button.clicked.connect(self.setup_key)
         root.addWidget(self.tools_button)
 
-        program_row = QHBoxLayout()
-        program_text = QLabel(
-            "ลูกค้าใหม่: ขออีเมล แล้วส่งไฟล์โปรแกรมพร้อมรหัส"
-        )
-        self.program_button = QPushButton("คัดลอกไฟล์โปรแกรมส่งลูกค้า")
-        self.program_button.setObjectName("ghost")
-        self.program_button.clicked.connect(self.copy_program)
-        program_row.addWidget(program_text, 1)
-        program_row.addWidget(self.program_button)
-        root.addLayout(program_row)
+        # One big button per program; the seller picks what was bought.
+        product_row = QHBoxLayout()
+        product_row.setSpacing(12)
+        self.product_buttons = QButtonGroup(self)
+        self.product_buttons.setExclusive(True)
+        for index, product in enumerate(PRODUCTS):
+            button = QPushButton(f"{product.label}\n{product.name}")
+            button.setObjectName("product")
+            button.setCheckable(True)
+            self.product_buttons.addButton(button, index)
+            product_row.addWidget(button)
+        self.product_buttons.idClicked.connect(self._product_changed)
+        root.addLayout(product_row)
 
         card = QFrame()
         card.setObjectName("card")
@@ -129,10 +130,16 @@ class LicenseAdmin(QMainWindow):
         grid.addWidget(QLabel("ระยะเวลาใช้งาน"), 2, 0)
         grid.addLayout(days_row, 3, 0)
 
+        create_row = QHBoxLayout()
         self.create_button = QPushButton("ออกรหัส")
         self.create_button.setObjectName("primary")
         self.create_button.clicked.connect(self.create)
-        root.addWidget(self.create_button)
+        self.program_button = QPushButton("คัดลอกไฟล์โปรแกรมส่งลูกค้า")
+        self.program_button.setObjectName("ghost")
+        self.program_button.clicked.connect(self.copy_program)
+        create_row.addWidget(self.create_button, 2)
+        create_row.addWidget(self.program_button, 1)
+        root.addLayout(create_row)
 
         self.message = QLabel()
         self.message.setObjectName("message")
@@ -151,9 +158,9 @@ class LicenseAdmin(QMainWindow):
         head.addWidget(self.search, 1)
         root.addLayout(head)
 
-        self.table = QTableWidget(0, 3)
+        self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(
-            ["อีเมลลูกค้า", "ใช้ได้ถึง", "สถานะ"]
+            ["อีเมลลูกค้า", "โปรแกรม", "ใช้ได้ถึง", "สถานะ"]
         )
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(
@@ -207,52 +214,82 @@ class LicenseAdmin(QMainWindow):
         self.message.style().polish(self.message)
         self.message.show()
 
-    def check_tools(self):
-        tools = Path(self.root_dir) / "owner_tools"
-        ready = all(
-            (tools / name).is_file()
-            for name in ("private_key.pem", "generate_license.py")
-        )
+    def product(self):
+        index = self.product_buttons.checkedId()
+        return PRODUCTS[index] if index >= 0 else None
+
+    def select_product(self, product):
+        index = PRODUCTS.index(product)
+        self.product_buttons.button(index).setChecked(True)
+        self._product_changed()
+
+    def _product_changed(self, *_):
+        self.create_button.setText(f"ออกรหัส {self.product().name}")
+
+    def check_key(self):
+        try:
+            ready = owner_key.status(self.root_dir) == "ready"
+        except RuntimeError as ex:
+            self.show_message(str(ex), False)
+            ready = False
         self.tools_button.setVisible(not ready)
         self.create_button.setEnabled(ready)
         return ready
 
-    def choose_tools(self):
-        folder = QFileDialog.getExistingDirectory(
-            self, "เลือกโฟลเดอร์ owner_tools"
-        )
-        if folder:
-            self.import_tools(folder)
-
-    def import_tools(self, folder):
-        source = Path(folder)
-        for name in ("private_key.pem", "generate_license.py"):
-            if not (source / name).is_file():
-                self.show_message(f"ไม่พบ {name} ในโฟลเดอร์ที่เลือก", False)
-                return
-        target = Path(self.root_dir) / "owner_tools"
-        if target.exists():
-            self.show_message(
-                "มีโฟลเดอร์ owner_tools อยู่แล้วแต่ไฟล์ไม่ครบ "
-                f"กรุณาตรวจและคัดลอกไฟล์เอง: {target}", False
-            )
-            return
+    def setup_key(self):
+        """Choose the owner's existing key, or make the first one."""
         try:
-            shutil.copytree(source, target)
-        except OSError as ex:
-            self.show_message(f"คัดลอก owner_tools ไม่สำเร็จ: {ex}", False)
+            if owner_key.status(self.root_dir) == "mismatch":
+                owner_key.use(self.root_dir)
+                rebuild = True
+            else:
+                box = QMessageBox(self)
+                box.setWindowTitle("ตั้งค่าคีย์ออก License")
+                box.setText("เคยมีไฟล์ private_key.pem อยู่แล้วหรือไม่?")
+                box.setInformativeText(
+                    "ถ้ามี ให้เลือกไฟล์เดิม รหัสที่เคยออกจะยังใช้ได้\n"
+                    "ถ้าไม่มีหรือหาไม่เจอ ให้สร้างใหม่ "
+                    "รหัสเก่าจะใช้กับโปรแกรมรุ่นนี้ไม่ได้"
+                )
+                choose = box.addButton(
+                    "เลือกไฟล์เดิม", QMessageBox.ButtonRole.AcceptRole
+                )
+                create = box.addButton(
+                    "สร้างคีย์ใหม่", QMessageBox.ButtonRole.ActionRole
+                )
+                box.addButton("ยกเลิก", QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                if box.clickedButton() is choose:
+                    path, _ = QFileDialog.getOpenFileName(
+                        self, "เลือก private_key.pem", "", "Key (*.pem)"
+                    )
+                    if not path:
+                        return
+                    rebuild = owner_key.import_key(self.root_dir, path)
+                elif box.clickedButton() is create:
+                    rebuild = owner_key.create(self.root_dir)
+                else:
+                    return
+        except (OSError, RuntimeError) as ex:
+            self.show_message(f"ตั้งค่าคีย์ไม่สำเร็จ: {ex}", False)
             return
-        if self.check_tools():
-            self.show_message("พร้อมออกรหัสแล้ว", True)
+        if self.check_key():
+            self.show_message(
+                "ตั้งค่าคีย์แล้ว สำรองโฟลเดอร์ owner_tools ไว้ด้วย" + (
+                    "\nปิดหน้าต่างนี้แล้วสร้างไฟล์โปรแกรมใหม่ด้วย SETUP.bat "
+                    "ก่อนส่งให้ลูกค้า" if rebuild else ""
+                ), True
+            )
 
     def copy_program(self):
-        path = (
-            Path(self.root_dir) / "release"
-            / f"TicketAssistant_v{APP_VERSION}.zip"
-        )
+        product = self.product()
+        if product is None:
+            self.show_message("เลือกโปรแกรมที่ลูกค้าซื้อก่อน", False)
+            return
+        path = Path(self.root_dir) / "release" / product.zip_name
         if not path.is_file():
             self.show_message(
-                "ยังไม่มีไฟล์โปรแกรมลูกค้า ให้รัน build_release.bat ก่อน",
+                f"ยังไม่มีไฟล์ {product.zip_name} ให้รัน SETUP.bat ก่อน",
                 False,
             )
             return
@@ -265,29 +302,27 @@ class LicenseAdmin(QMainWindow):
         )
 
     def create(self):
-        if not self.check_tools():
+        if not self.check_key():
+            return
+        product = self.product()
+        if product is None:
+            self.show_message("เลือกโปรแกรมที่ลูกค้าซื้อก่อน", False)
             return
         email = self.email.text().strip().lower()
-        self.create_button.setEnabled(False)
         try:
             path, _ = issue_license.issue(
-                email, self.days.value() or None, self.root_dir
+                product, email, self.days.value() or None, self.root_dir
             )
         except Exception as ex:
-            self.show_message(
-                "ออกรหัสไม่สำเร็จ: " + ERRORS_TH.get(str(ex), str(ex)),
-                False,
-            )
+            self.show_message(f"ออกรหัสไม่สำเร็จ: {ex}", False)
             return
-        finally:
-            self.create_button.setEnabled(True)
 
         self.email.clear()
         self.search.clear()
         self.reload(select=path)
         self.copy_message()
         self.show_message(
-            f"ออกรหัสให้ {email} และคัดลอกข้อความแล้ว วางในแชทลูกค้าได้เลย",
+            f"ออกรหัส {product.name} ให้ {email} และคัดลอกข้อความแล้ว วางในแชทลูกค้าได้เลย",
             True,
         )
 
@@ -317,13 +352,13 @@ class LicenseAdmin(QMainWindow):
             else:
                 status, color = f"เหลือ {left} วัน", "#15803d"
             values = (
-                row["customer"],
+                row["customer"], row["product"].name,
                 "ไม่จำกัด" if lifetime else thai_date(row["expire"]),
                 status,
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if column == 2:
+                if column == 3:
                     item.setForeground(QColor(color))
                 self.table.setItem(index, column, item)
             if select is not None and row["path"] == select:
@@ -344,9 +379,10 @@ class LicenseAdmin(QMainWindow):
     def renew(self):
         row = self.selected()
         if row:
+            self.select_product(row["product"])
             self.email.setText(row["customer"])
             self.show_message(
-                "ใส่อีเมลให้แล้ว เลือกระยะเวลา แล้วกดออกรหัส "
+                "ใส่ข้อมูลให้แล้ว เลือกระยะเวลา แล้วกดออกรหัส "
                 "(เริ่มนับจากวันนี้ ไม่บวกวันที่เหลือเดิม)",
                 True,
             )
@@ -356,8 +392,8 @@ class LicenseAdmin(QMainWindow):
         if row:
             # The code goes last: the program reads everything after TA1-.
             QApplication.clipboard().setText(
-                "ขอบคุณที่ซื้อ Ticket Assistant\n"
-                "เปิด TicketAssistant.exe แล้วใส่อีเมลและรหัสนี้ครั้งเดียว\n"
+                f"ขอบคุณที่ซื้อ {row['product'].name}\n"
+                f"เปิด {row['product'].exe}.exe แล้วใส่อีเมลและรหัสนี้ครั้งเดียว\n"
                 f"\nอีเมล: {row['customer']}\nรหัส:\n{row['code']}"
             )
             self.show_message(
@@ -396,12 +432,20 @@ QPushButton {
     border-radius: 8px; min-height: 36px; padding: 0 14px; font-weight: 700;
 }
 QPushButton#primary {
-    background: #1557e6; color: white; min-height: 44px; border: none;
+    background: #1557e6; color: white; min-height: 46px; border: none;
 }
 QPushButton#primary:hover { background: #0f46c0; }
 QPushButton#primary:disabled { background: #8aa5dd; }
 QPushButton#warn {
     background: #ffd84a; border: none; min-height: 44px;
+}
+QPushButton#product {
+    background: white; border: 2px solid #b9c6de; min-height: 64px;
+    font-size: 16px;
+}
+QPushButton#product:hover { border-color: #1557e6; }
+QPushButton#product:checked {
+    background: #0b1f4b; color: white; border-color: #0b1f4b;
 }
 QPushButton#ghost, QPushButton#preset {
     background: white; border: 1px solid #b9c6de;
@@ -422,11 +466,21 @@ QHeaderView::section {
 """
 
 
+def setup_only():
+    """Used by SETUP.bat before building: 0 when the key is ready."""
+    window = LicenseAdmin()
+    if owner_key.status(window.root_dir) != "ready":
+        window.setup_key()
+    return 0 if window.check_key() else 1
+
+
 def main():
     QLocale.setDefault(
         QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
     )
     app = QApplication(sys.argv)
+    if "--key" in sys.argv:
+        return setup_only()
     window = LicenseAdmin()
     window.show()
     return app.exec()

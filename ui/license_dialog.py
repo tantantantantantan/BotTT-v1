@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from config.app_info import APP_NAME, APP_VERSION
 from license.license_manager import LicenseManager
 
 
@@ -17,17 +16,17 @@ class LicenseDialog(QDialog):
     """Asks for the customer's email and code when there is no valid license.
     Accepts only after LicenseManager has verified and saved the license."""
 
-    def __init__(self, result, parent=None):
+    def __init__(self, result, product, parent=None):
         super().__init__(parent)
         self.result_license = None
-        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.setWindowTitle(f"{product.name} v{product.version}")
         self.setMinimumWidth(520)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
         root.setSpacing(10)
 
-        title = QLabel("เปิดใช้งานโปรแกรม")
+        title = QLabel(f"เปิดใช้งาน {product.name}")
         title.setObjectName("title")
         root.addWidget(title)
 

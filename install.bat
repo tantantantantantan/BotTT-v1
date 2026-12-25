@@ -32,7 +32,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-".venv\Scripts\python.exe" -c "import PySide6, playwright, cryptography; print(\"Packages OK\")"
+".venv\Scripts\python.exe" -c "import PySide6, playwright, cryptography, requests; print(\"Packages OK\")"
 if errorlevel 1 (
     echo ERROR: packages did not import correctly.
     if not defined NOPAUSE pause

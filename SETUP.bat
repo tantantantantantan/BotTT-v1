@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Ticket Assistant - Owner setup
+title Owner setup
 if not exist "license_admin.py" (
   echo ERROR: Extract the whole ZIP first, then run SETUP.bat again.
   pause
@@ -20,19 +20,27 @@ if errorlevel 1 (
 )
 
 set "NOPAUSE=1"
-echo [1/3] Installing required packages...
+echo [1/4] Installing required packages...
 call install.bat
 if errorlevel 1 goto :error
 
-echo [2/3] Creating desktop icons...
+echo [2/4] Signing key: answer the window if one opens...
+".venv\Scripts\python.exe" license_admin.py --key
+if errorlevel 1 (
+  echo The signing key was not set up. Run SETUP.bat again.
+  pause
+  exit /b 1
+)
+
+echo [3/4] Creating desktop icons...
 set "TA_DIR=%CD%"
 powershell -NoProfile -ExecutionPolicy Bypass -File "make_shortcuts.ps1"
 if errorlevel 1 goto :error
 
-echo [3/3] Building the customer program. This can take several minutes...
+echo [4/4] Building the customer programs. This can take several minutes...
 call build_release.bat
 if errorlevel 1 (
-  echo The license program is ready, but the customer ZIP was not built.
+  echo The license program is ready, but the customer ZIP files were not built.
   echo Send a photo of the messages above, then run SETUP.bat again after it is fixed.
   start "" ".venv\Scripts\pythonw.exe" license_admin.py
   pause
@@ -40,7 +48,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo ALL DONE. Use the "Ticket License" icon on the Desktop.
+echo ALL DONE. Use the "License Manager" icon on the Desktop.
 start "" ".venv\Scripts\pythonw.exe" license_admin.py
 pause
 exit /b 0

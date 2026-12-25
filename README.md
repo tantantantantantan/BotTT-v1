@@ -94,16 +94,23 @@ books a different round than requested), a zone priority that matches no zone,
 and anything after seats are held (confirmation step). A queue page is never
 reloaded.
 
-## Selling: customer release
+## Selling: programs, licenses and releases
 
-Version and product name live in `config/app_info.py`. On the owner's Windows PC, `SETUP.bat` does everything once: packages, desktop icons, customer ZIP, then opens the license window. The separate steps are:
+`config/products.py` lists the programs sold: Ticket Assistant (`main.py`) and AI Clip Maker (`clip_main.py`). To sell another one, add an entry there, `<exe>_release.spec` and two PDFs in `customer/<key>/`.
 
-1. `build_release.bat` creates `release\TicketAssistant_v<version>.zip` (EXE, `run_chrome.bat`, the Thai guide and terms from `customer/`). It never includes a license or owner tools.
-2. The `Ticket License` window (`license_admin.py`, opened by `run_license_admin.bat`) issues a code for the customer's email, sold outright by default or for a number of days, and copies a ready-to-paste chat message.
-3. The customer enters the email and code once in the EXE, which verifies the signature and saves `license.json` beside itself.
+- `SETUP.bat` (owner's Windows PC, once): packages, signing key, desktop icons, customer ZIPs, then the license window.
+- `license_admin.py` (License Manager, `run_license_admin.bat`): pick the program, enter the customer's email, issue a code; it copies a chat message with the code. Sold outright by default, or for a number of days.
+- `owner_key.py`: imports or creates `owner_tools/private_key.pem` (never overwrites it) and writes the matching `license/public_key.py`. If the public key changes, build the customer ZIPs again. The old `owner_tools/generate_license.py` is not used any more.
+- `build_release.bat` -> `release/<exe>_v<version>.zip`: only the EXE, its two manuals and, for tickets, `run_chrome.bat`.
 
-A code is the signed license in one line (`TA1-...`). It is bound to the email, not a computer (`machine_id` is `*`), so it works offline on any PC of the buyer; it cannot be revoked and nothing technical stops a buyer from sharing it, except that their email shows in the window. Machine-bound and tester licenses issued earlier still validate. Issued licenses are kept in `issued_licenses\` (git-ignored, contains customer emails).
+A code is the signed license in one line (`TA1-...`), bound to a program and an email, not a computer. It works offline; it cannot be revoked and nothing technical stops a buyer from sharing it, except that their email shows in the program. Older machine-bound and tester licenses still validate if the key is the same. `issued_licenses/` is git-ignored and contains customer emails. Never send `owner_tools/`, `issued_licenses/` or the License Manager to customers.
 
-`sales/index.html` is the sales page. `sales/ads/` holds the Facebook images (`node sales/ads/render.cjs` re-renders them) and captions.
+### AI Clip Maker
 
-`run_license_admin.bat` opens the owner-only window (`license_admin.py`) for issuing, renewing and finding licenses. Each new license is checked against `license/public_key.py` before it is saved. Never send it, `owner_tools/` or `issued_licenses/` to customers.
+- Free: `cogvideox-flash` on `open.bigmodel.cn` (Zhipu). Paid: OpenRouter's video API; models are in `PAID_MODELS` in `clip/providers.py` and prices refresh from OpenRouter's public list.
+- Each customer uses their own API key, stored with Windows DPAPI. A submitted job is saved at once so it can be collected after a crash; submits are never retried automatically because they may cost money.
+- Not tested with a real key yet. The free service's request fields come from its official Python SDK; the sizes and the 10 second length come from third-party documentation.
+
+### Sales material
+
+`sales/index.html` is the ticket sales page; `sales/ads/` holds the Facebook images (`node sales/ads/render.cjs`) and captions. Manuals: edit `manuals/render.cjs`, then `python manuals/make_shots.py` and `node manuals/render.cjs`.

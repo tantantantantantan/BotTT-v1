@@ -1,0 +1,11 @@
+@import url("https://fonts.googleapis.com/css2?family=Kanit:wght@600&family=Sarabun:wght@400;700&display=block");
+@page{size:A4;margin:16mm 17mm}
+*{box-sizing:border-box}body{margin:0;font:11.5pt/1.6 Sarabun,sans-serif;color:#0b1f4b}
+header{background:#0b2a7a;color:#fff;padding:9mm 10mm;border-radius:4mm;margin-bottom:7mm;-webkit-print-color-adjust:exact}
+h1{font:600 24pt/1.25 Kanit;margin:0}header p{margin:2mm 0 0}
+h2{font:600 15pt/1.35 Kanit;margin:7mm 0 2mm;break-after:avoid}
+p{margin:1.5mm 0}ol,ul{margin:1mm 0;padding-left:7mm}li{margin:1mm 0}
+img{display:block;width:100%;border-radius:3mm;margin:4mm 0;break-inside:avoid}img.s{width:62%}
+b{font-weight:700}code{font:10pt monospace;background:#eef3fb;padding:0 1mm}
+.n{background:#fff3c4;border-radius:2mm;padding:3mm 5mm;margin:4mm 0;break-inside:avoid;-webkit-print-color-adjust:exact}
+table{width:100%;border-collapse:collapse;break-inside:avoid}td,th{text-align:left;vertical-align:top;padding:2mm 3mm 2mm 0;border-bottom:.3mm solid #b9c6de}

@@ -13,6 +13,8 @@ ed25519 = pytest.importorskip(
 )
 
 import issue_license  # noqa: E402
+import owner_key  # noqa: E402
+from config.products import CLIP, PRODUCTS, TICKET  # noqa: E402
 from issue_license import parse_inputs  # noqa: E402
 from license import license_manager as lm  # noqa: E402
 
@@ -82,37 +84,12 @@ def test_issue_inputs():
             parse_inputs(*bad)
 
 
-GENERATOR = '''
-import argparse, base64, json
-from pathlib import Path
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
-p = argparse.ArgumentParser()
-for name in ("customer", "machine", "expire", "output"):
-    p.add_argument("--" + name)
-a = p.parse_args()
-payload = {"product": "TicketAssistantHybrid", "customer": a.customer,
-           "machine_id": a.machine, "expire_date": a.expire}
-key = load_pem_private_key(Path("private_key.pem").read_bytes(), None)
-raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                 separators=(",", ":")).encode()
-Path(a.output).write_text(json.dumps({"payload": payload,
-    "signature": base64.b64encode(key.sign(raw)).decode()}), encoding="utf-8")
-'''
-
-
 @pytest.fixture
 def owner(tmp_path, monkeypatch):
-    """An owner folder with a throwaway key and a stand-in generator."""
-    from cryptography.hazmat.primitives import serialization as ser
-
-    key = ed25519.Ed25519PrivateKey.generate()
-    monkeypatch.setattr(lm, "PUBLIC_KEY_B64", base64.b64encode(
-        key.public_key().public_bytes_raw()).decode())
-    tools = tmp_path / "owner_tools"
-    tools.mkdir()
-    (tools / "generate_license.py").write_text(GENERATOR, encoding="utf-8")
-    (tools / "private_key.pem").write_bytes(key.private_bytes(
-        ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    """A fresh owner folder with its own new key."""
+    monkeypatch.setattr(lm, "PUBLIC_KEY_B64", "")
+    assert owner_key.create(tmp_path)
+    assert owner_key.status(tmp_path) == "ready"
     return tmp_path
 
 
@@ -133,7 +110,7 @@ def customer_pc(tmp_path_factory, monkeypatch):
 
 
 def test_code_activates_with_the_email(owner, customer_pc):
-    issue_license.issue(EMAIL, None, owner)
+    issue_license.issue(TICKET, EMAIL, None, owner)
     (row,) = issue_license.list_issued(owner)
     code = row["code"]
     activate = lm.LicenseManager.activate
@@ -157,7 +134,7 @@ def test_code_activates_with_the_email(owner, customer_pc):
 
 
 def test_timed_code_keeps_expiry_and_rollback_checks(owner, customer_pc):
-    issue_license.issue(EMAIL, 30, owner)
+    issue_license.issue(TICKET, EMAIL, 30, owner)
     (row,) = issue_license.list_issued(owner)
     result = lm.LicenseManager.activate(EMAIL, row["code"])
     assert result.valid and not result.is_lifetime and result.days_left == 29
@@ -166,16 +143,52 @@ def test_timed_code_keeps_expiry_and_rollback_checks(owner, customer_pc):
 
 
 def test_wrong_key_keeps_the_old_license(owner, monkeypatch):
-    path, _ = issue_license.issue(EMAIL, 30, owner)
+    path, _ = issue_license.issue(TICKET, EMAIL, 30, owner)
     before = path.read_bytes()
     other = ed25519.Ed25519PrivateKey.generate().public_key()
     monkeypatch.setattr(lm, "PUBLIC_KEY_B64", base64.b64encode(
         other.public_bytes_raw()).decode())
     for days in (30, None):
-        with pytest.raises(RuntimeError, match="Signature"):
-            issue_license.issue(EMAIL, days, owner)
+        with pytest.raises(RuntimeError, match="SETUP"):
+            issue_license.issue(TICKET, EMAIL, days, owner)
     assert path.read_bytes() == before
     assert len(list((owner / "issued_licenses").iterdir())) == 1
+
+
+def test_key_is_never_overwritten_and_syncs_programs(owner, monkeypatch):
+    before = owner_key.key_path(owner).read_bytes()
+    with pytest.raises(FileExistsError):
+        owner_key.create(owner)
+    with pytest.raises(FileExistsError):
+        owner_key.import_key(owner, owner_key.key_path(owner))
+    assert owner_key.key_path(owner).read_bytes() == before
+
+    # A newer download brings another public key: use() repairs it.
+    monkeypatch.setattr(lm, "PUBLIC_KEY_B64", "old")
+    assert owner_key.status(owner) == "mismatch"
+    assert owner_key.use(owner)
+    assert owner_key.status(owner) == "ready"
+    assert lm.PUBLIC_KEY_B64 in (
+        owner / "license" / "public_key.py"
+    ).read_text(encoding="utf-8")
+
+
+def test_code_only_opens_the_program_that_was_bought(
+    owner, customer_pc, monkeypatch
+):
+    monkeypatch.setattr(lm.LicenseManager, "PRODUCT", TICKET.id)
+    monkeypatch.setattr(lm.LicenseManager, "LICENSE_FILE", "license.json")
+    for bought in PRODUCTS:
+        issue_license.issue(bought, EMAIL, None, owner)
+    codes = {
+        row["product"]: row["code"] for row in issue_license.list_issued(owner)
+    }
+    assert len(codes) == len(PRODUCTS)
+    for program in PRODUCTS:
+        lm.LicenseManager.use_product(program)
+        for bought, code in codes.items():
+            result = lm.LicenseManager.activate(EMAIL, code)
+            assert result.valid == (program is bought)
 
 
 def test_sell_to_a_customer_through_both_windows(
@@ -187,23 +200,26 @@ def test_sell_to_a_customer_through_both_windows(
     import license_admin
     from ui.license_dialog import LicenseDialog
 
+    monkeypatch.setattr(lm.LicenseManager, "PRODUCT", CLIP.id)
     app = widgets.QApplication.instance() or widgets.QApplication([])
-    home = customer_pc / "owner"
-    home.mkdir()
-    window = license_admin.LicenseAdmin(home)
+    window = license_admin.LicenseAdmin(owner / "empty")
     assert not window.create_button.isEnabled()
-    window.import_tools(home)
-    assert not window.create_button.isEnabled()
-    window.import_tools(owner / "owner_tools")
 
+    window = license_admin.LicenseAdmin(owner)
+    window.email.setText(EMAIL)
+    window.create()
+    assert "เลือกโปรแกรม" in window.message.text()
+    window.select_product(CLIP)
+    window.email.setText("bad")
     window.create()
     assert "อีเมล" in window.message.text()
     window.email.setText(EMAIL)
     window.create()
-    assert window.selected()["customer"] == EMAIL
+    assert window.selected()["product"] is CLIP
     message = app.clipboard().text()
+    assert CLIP.name in message
 
-    dialog = LicenseDialog(lm.LicenseManager.validate())
+    dialog = LicenseDialog(lm.LicenseManager.validate(), CLIP)
     dialog.email.setText(EMAIL)
     dialog.code.setPlainText("TA1-xxx")
     dialog.activate()
@@ -212,14 +228,39 @@ def test_sell_to_a_customer_through_both_windows(
     dialog.activate()
     assert dialog.result_license.valid
 
+    window.select_product(TICKET)
     window.renew()
-    assert window.email.text() == EMAIL
+    assert window.product() is CLIP and window.email.text() == EMAIL
     window.copy_program()
-    assert "build_release" in window.message.text()
-    (home / "release").mkdir()
-    name = f"TicketAssistant_v{license_admin.APP_VERSION}.zip"
-    (home / "release" / name).write_bytes(b"zip")
-    window.copy_program()
-    assert app.clipboard().mimeData().urls()[0].fileName() == name
+    assert "SETUP" in window.message.text()
+    (owner / "release").mkdir()
+    for product in PRODUCTS:
+        (owner / "release" / product.zip_name).write_bytes(b"zip")
+        window.select_product(product)
+        window.copy_program()
+        url = app.clipboard().mimeData().urls()[0]
+        assert url.fileName() == product.zip_name
     window.search.setText("nobody")
     assert window.table.rowCount() == 0 and window.selected() is None
+
+
+def test_customer_zip_holds_only_program_and_manuals(tmp_path):
+    import shutil
+    import zipfile
+    from pathlib import Path
+
+    import build_release
+
+    repo = Path(build_release.__file__).parent
+    shutil.copytree(repo / "customer", tmp_path / "customer")
+    shutil.copy(repo / "run_chrome.bat", tmp_path)
+    for product in PRODUCTS:
+        assert (repo / f"{product.exe}_release.spec").exists()
+        exe = tmp_path / f"{product.exe}.exe"
+        exe.write_bytes(b"exe")
+        target = build_release.pack(product, exe, tmp_path)
+        names = {Path(n).name for n in zipfile.ZipFile(target).namelist()}
+        assert names == {
+            exe.name, "1-คู่มือติดตั้ง.pdf", "2-คู่มือใช้งาน.pdf",
+            *build_release.EXTRA.get(product.key, []),
+        }

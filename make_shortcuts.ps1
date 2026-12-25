@@ -4,7 +4,8 @@ $dir = $env:TA_DIR
 $desktop = [Environment]::GetFolderPath('Desktop')
 $shell = New-Object -ComObject WScript.Shell
 $items = @(
-    @{ Name = 'Ticket License'; Script = 'license_admin.py' },
+    @{ Name = 'License Manager'; Script = 'license_admin.py' },
+    @{ Name = 'AI Clip Maker'; Script = 'clip_main.py' },
     @{ Name = 'Ticket Assistant'; Script = 'main.py' }
 )
 foreach ($item in $items) {

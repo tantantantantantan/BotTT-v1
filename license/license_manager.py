@@ -26,10 +26,17 @@ class LicenseResult:
 
 
 class LicenseManager:
+    # Each program calls use_product() at start; ticket is the default.
     PRODUCT = "TicketAssistantHybrid"
+    LICENSE_FILE = "license.json"
     # Expire date used for licenses sold outright.
     LIFETIME = date(2099, 12, 31)
     CODE_PREFIX = "TA1-"
+
+    @classmethod
+    def use_product(cls, product):
+        cls.PRODUCT = product.id
+        cls.LICENSE_FILE = product.license_file
 
     @staticmethod
     def encode_code(document):
@@ -96,7 +103,7 @@ class LicenseManager:
 
     @staticmethod
     def license_path():
-        return LicenseManager.app_dir() / "license.json"
+        return LicenseManager.app_dir() / LicenseManager.LICENSE_FILE
 
     @staticmethod
     def state_path():
@@ -107,7 +114,7 @@ class LicenseManager:
             )
         )
 
-        folder = base / "TicketAssistantHybrid"
+        folder = base / LicenseManager.PRODUCT
         folder.mkdir(parents=True, exist_ok=True)
 
         return folder / ".license_state.json"
@@ -176,7 +183,7 @@ class LicenseManager:
         if not license_path.exists():
             return LicenseResult(
                 False,
-                "ไม่พบ license.json",
+                "ยังไม่ได้เปิดใช้งาน",
                 machine_id=machine,
             )
 
@@ -225,7 +232,7 @@ class LicenseManager:
         if payload.get("product") != LicenseManager.PRODUCT:
             return LicenseResult(
                 False,
-                "License ไม่ตรงกับโปรแกรมนี้",
+                "รหัสนี้เป็นของโปรแกรมอื่น",
                 machine_id=machine,
             )
 
