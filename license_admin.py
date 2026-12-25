@@ -466,21 +466,11 @@ QHeaderView::section {
 """
 
 
-def setup_only():
-    """Used by SETUP.bat before building: 0 when the key is ready."""
-    window = LicenseAdmin()
-    if owner_key.status(window.root_dir) != "ready":
-        window.setup_key()
-    return 0 if window.check_key() else 1
-
-
 def main():
     QLocale.setDefault(
         QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
     )
     app = QApplication(sys.argv)
-    if "--key" in sys.argv:
-        return setup_only()
     window = LicenseAdmin()
     window.show()
     return app.exec()

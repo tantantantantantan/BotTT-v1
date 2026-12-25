@@ -24,8 +24,8 @@ echo [1/4] Installing required packages...
 call install.bat
 if errorlevel 1 goto :error
 
-echo [2/4] Signing key: answer the window if one opens...
-".venv\Scripts\python.exe" license_admin.py --key
+echo [2/4] Signing key
+".venv\Scripts\python.exe" owner_key.py
 if errorlevel 1 (
   echo The signing key was not set up. Run SETUP.bat again.
   pause

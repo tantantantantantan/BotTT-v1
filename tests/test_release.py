@@ -264,3 +264,20 @@ def test_customer_zip_holds_only_program_and_manuals(tmp_path):
             exe.name, "1-คู่มือติดตั้ง.pdf", "2-คู่มือใช้งาน.pdf",
             *build_release.EXTRA.get(product.key, []),
         }
+
+
+def test_setup_asks_for_the_key(owner, tmp_path_factory):
+    def answers(*texts):
+        texts = iter(texts)
+        return lambda _: next(texts)
+
+    fresh = tmp_path_factory.mktemp("fresh")
+    owner_key.setup(fresh, answers("", "2", "missing.pem", "1"))
+    assert owner_key.status(fresh) == "ready"
+    owner_key.setup(fresh, answers())  # already done: no question
+
+    other = tmp_path_factory.mktemp("other")
+    old = owner_key.key_path(owner)
+    owner_key.setup(other, answers("2", f'"{old}"'))
+    assert owner_key.key_path(other).read_bytes() == old.read_bytes()
+    assert owner_key.status(other) == "ready"

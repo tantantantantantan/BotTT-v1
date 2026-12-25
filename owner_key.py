@@ -5,6 +5,7 @@ into every program sold. If it changes, the programs must be built again.
 """
 import base64
 import os
+import sys
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization as ser
@@ -86,3 +87,33 @@ def create(root):
 def sign(root, payload):
     raw = license_manager.LicenseManager._canonical_payload(payload)
     return base64.b64encode(load(key_path(root)).sign(raw)).decode()
+
+
+def setup(root, ask=input):
+    """Asked in the SETUP.bat window itself, so no dialog can be hidden."""
+    state = status(root)
+    if state == "mismatch":
+        use(root)
+    while state == "missing":
+        print("\nเคยมีไฟล์ private_key.pem อยู่แล้วหรือไม่?")
+        print("  1 = ไม่มี / ไม่แน่ใจ  ให้สร้างคีย์ใหม่")
+        print("  2 = มี  จะเลือกไฟล์เดิม")
+        answer = ask("พิมพ์ 1 หรือ 2 แล้วกด Enter: ").strip()
+        try:
+            if answer == "1":
+                create(root)
+            elif answer == "2":
+                path = ask("ลากไฟล์ private_key.pem มาวางที่นี่ แล้วกด Enter: ")
+                import_key(root, path.strip().strip("\"'"))
+            else:
+                continue
+        except (OSError, RuntimeError) as ex:
+            print(f"ไม่สำเร็จ: {ex}")
+        state = status(root)
+    print("คีย์พร้อมแล้ว สำรองโฟลเดอร์ owner_tools ไว้ด้วย")
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")
+    setup(Path(__file__).resolve().parent)
