@@ -262,6 +262,7 @@ def test_customer_zip_holds_only_program_and_manuals(tmp_path):
         names = {Path(n).name for n in zipfile.ZipFile(target).namelist()}
         assert names == {
             exe.name, "1-คู่มือติดตั้ง.pdf", "2-คู่มือใช้งาน.pdf",
+            *(["3-คู่มือขอ API Key จาก Google.pdf"] if product is CLIP else []),
             *build_release.EXTRA.get(product.key, []),
         }
 

@@ -19,8 +19,8 @@ EXTRA = {"ticket": ["run_chrome.bat"]}
 def pack(product, exe, root=ROOT):
     files = [exe] + [root / name for name in EXTRA.get(product.key, [])]
     manuals = sorted((root / "customer" / product.key).glob("*.pdf"))
-    if len(manuals) != 2:
-        raise RuntimeError(f"Expected 2 manuals for {product.key}")
+    if len(manuals) < 2:
+        raise RuntimeError(f"Manuals are missing for {product.key}")
     folder = f"{product.exe}_v{product.version}"
     target = root / "release" / product.zip_name
     target.parent.mkdir(exist_ok=True)

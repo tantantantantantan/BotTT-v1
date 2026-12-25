@@ -248,3 +248,85 @@ def test_broken_settings_file(tmp_path):
     assert settings.get_key("free") == ""
     settings.set("ratio", "1:1")
     assert json.loads((tmp_path / "s.json").read_text()) == {"ratio": "1:1"}
+
+
+GOOGLE = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def google_done(**video):
+    return Reply({"status": "completed", "steps": [
+        {"type": "model_output", "content": [{"type": "video", **video}]},
+    ]})
+
+
+def test_google_clip(tmp_path):
+    picture = tmp_path / "p.jpg"
+    picture.write_bytes(b"jpg")
+    session = FakeSession(
+        Reply({"id": "g1", "status": "in_progress"}),
+        Reply({"status": "in_progress"}),
+        google_done(uri=GOOGLE + "/files/abc:download?alt=media"),
+        Reply(code=302), Reply(body=MP4),
+    )
+    session.replies[3].headers = {"Location": "https://files.example/x"}
+    provider = providers.GoogleProvider("k", session=session)
+    job = provider.submit(
+        providers.ClipRequest("hello", "9:16", 10, image=str(picture))
+    )
+    finish(provider, job, tmp_path / "a.mp4")
+    first = session.calls[0]
+    assert first[1] == GOOGLE + "/interactions"
+    assert first[2]["headers"]["x-goog-api-key"] == "k"
+    assert first[2]["json"]["response_format"]["duration"] == "10s"
+    assert first[2]["json"]["input"][1] == {
+        "type": "image", "mime_type": "image/jpeg",
+        "data": base64.b64encode(b"jpg").decode(),
+    }
+    assert session.calls[3][1] == GOOGLE + "/files/abc:download?alt=media"
+    assert "headers" not in session.calls[4][2]
+
+
+def test_google_inline_clip_and_refusal(tmp_path):
+    data = base64.b64encode(MP4).decode()
+    provider = providers.GoogleProvider("k", session=FakeSession(
+        google_done(data=data),
+        Reply({"status": "completed", "steps": []}),
+        Reply({"status": "failed", "errors": [{"message": "blocked"}]}),
+    ))
+    path = finish(provider, "g1", tmp_path / "a.mp4")
+    assert providers.mp4_seconds(path) == 10
+    for text in ("Google", "blocked"):
+        with pytest.raises(providers.ClipError, match=text):
+            provider.poll("g1")
+
+
+def test_google_key_stays_with_google_and_errors():
+    # The exact shape the live service returns for a wrong key.
+    session = FakeSession(Reply([{"error": {
+        "code": 400, "status": "INVALID_ARGUMENT",
+        "message": "API key not valid. Please pass a valid API key."}}], 400))
+    provider = providers.GoogleProvider("k", session=session)
+    with pytest.raises(providers.ClipError, match="API Key ไม่ถูกต้อง") as ex:
+        provider.submit(providers.ClipRequest("x"))
+    assert ex.value.code == 401
+    with pytest.raises(providers.ClipError):
+        provider.open_download("https://evil.example/files/abc")
+    assert len(session.calls) == 1
+
+
+def test_window_keeps_each_service_key_apart(window):
+    window._set_mode("paid")
+    window.key_edit.setText("router-key")
+    index = [m.service for m in providers.PAID_MODELS].index("google")
+    window.model_box.setCurrentIndex(index)
+    assert window.key_edit.text() == "" and "0.70" in window.mode_hint.text()
+    window.key_edit.setText("google-key")
+    provider = window._provider(window.service())
+    assert isinstance(provider, providers.GoogleProvider)
+    assert provider.key == "google-key"
+    assert window._provider("paid").key == "router-key"
+    window.model_box.setCurrentIndex(0)
+    assert window.key_edit.text() == "router-key"
+    window._set_mode("free")
+    window._set_mode("paid")
+    assert window.settings.get_key("google") == "google-key"

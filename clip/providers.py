@@ -5,11 +5,12 @@ one may cost money. Polling and downloading are safe to repeat.
 """
 import base64
 import os
+import re
 import struct
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -57,9 +58,12 @@ class ClipRequest:
 class PollResult:
     done: bool = False
     url: str = ""
+    data: bytes = b""
 
 
 def _message(data):
+    if isinstance(data, list) and data:  # Google wraps errors in a list
+        data = data[0]
     error = data.get("error") if isinstance(data, dict) else None
     if isinstance(error, dict):
         error = error.get("message")
@@ -70,6 +74,7 @@ class Provider:
     name = ""
     busy_hint = ""
     no_money = ""
+    every = 8
 
     def __init__(self, key, session=None):
         self.key = key.strip()
@@ -79,11 +84,14 @@ class Provider:
         if not self.key.isascii() or any(c.isspace() for c in self.key):
             raise ClipError("API Key ไม่ถูกต้อง กรุณาคัดลอกมาใหม่")
 
+    def _headers(self):
+        return {"Authorization": f"Bearer {self.key}"}
+
     def _call(self, method, url, **kwargs):
         # Redirects are refused so the key only ever reaches this service.
         response = self.session.request(
             method, url, timeout=TIMEOUT, allow_redirects=False,
-            headers={"Authorization": f"Bearer {self.key}"}, **kwargs,
+            headers=self._headers(), **kwargs,
         )
         try:
             data = response.json()
@@ -94,6 +102,8 @@ class Provider:
             raise requests.HTTPError(f"HTTP {code}", response=response)
         if code >= 300:
             detail = _message(data)
+            if "API key not valid" in detail:  # Google answers 400 here
+                code, detail = 401, ""
             text = {
                 401: "API Key ไม่ถูกต้องหรือหมดอายุ",
                 402: self.no_money,
@@ -178,7 +188,8 @@ class PaidModel:
     price_key: str
     # US dollars per second, seen on OpenRouter in December 2026.
     price: float
-    sound: bool = True
+    sound: bool = True  # sound can be switched on and off
+    service: str = "paid"  # which key it needs: "paid" is OpenRouter
     ratios: list = field(default_factory=lambda: list(RATIOS))
 
     def cost(self, seconds):
@@ -191,7 +202,12 @@ PAID_MODELS = [
         "720p", "cents_per_video_output_second_720p", 0.03,
     ),
     PaidModel(
-        "google/gemini-omni-1.2-flash", "Google Gemini Omni Flash",
+        "gemini-omni-1.2-flash", "Google AI Studio (Gemini Omni)",
+        "720p", "", 0.07, sound=False, service="google",
+        ratios=["9:16", "16:9"],
+    ),
+    PaidModel(
+        "google/gemini-omni-1.2-flash", "Gemini Omni ผ่าน OpenRouter",
         "720p", "duration_seconds_with_audio_720p", 0.0695,
         ratios=["9:16", "16:9"],
     ),
@@ -276,8 +292,97 @@ class PaidProvider(Provider):
             raise ClipError("ลิงก์ดาวน์โหลดไม่ใช่ของ OpenRouter")
         return self.session.get(
             url, stream=True, timeout=TIMEOUT, allow_redirects=False,
-            headers={"Authorization": f"Bearer {self.key}"},
+            headers=self._headers(),
         )
+
+
+class GoogleProvider(Provider):
+    """Gemini Omni with the customer's own Google AI Studio key."""
+
+    name = "Google AI Studio"
+    busy_hint = (
+        "Google จำกัดจำนวนงาน หรือบัญชีนี้ยังไม่ได้เปิดการชำระเงิน "
+        "ดูคู่มือหัวข้อ Google AI Studio"
+    )
+    no_money = "เครดิต Google ไม่พอ กรุณาเติมเงินแล้วลองใหม่"
+    HOST = "generativelanguage.googleapis.com"
+    BASE = f"https://{HOST}/v1beta"
+    every = 15  # checking a job counts against the account's request limit
+
+    def __init__(self, key, model=None, session=None):
+        super().__init__(key, session)
+        self.model = model or next(
+            m for m in PAID_MODELS if m.service == "google"
+        )
+
+    def _headers(self):
+        return {"x-goog-api-key": self.key, "Api-Revision": "2026-05-20"}
+
+    def _submit(self, request):
+        content = [{"type": "text", "text": request.prompt}]
+        image = request.image_data_url()
+        if image:
+            kind, data = image[len("data:"):].split(";base64,")
+            content.append({"type": "image", "mime_type": kind, "data": data})
+        return self._call("POST", f"{self.BASE}/interactions", json={
+            "model": self.model.id,
+            "input": content,
+            "background": True,
+            "response_format": {
+                "type": "video",
+                "aspect_ratio": request.ratio,
+                "duration": f"{request.seconds}s",
+                "resolution": self.model.resolution,
+                "delivery": "uri",
+            },
+        }).get("id")
+
+    def poll(self, job):
+        data = self._call(
+            "GET", f"{self.BASE}/interactions/{quote(job, safe='')}"
+        )
+        status = data.get("status")
+        if status in ("in_progress", "queued"):
+            return PollResult()
+        if status == "completed":
+            for step in reversed(data.get("steps") or []):
+                if step.get("type") != "model_output":
+                    continue
+                for item in step.get("content") or []:
+                    if item.get("type") != "video":
+                        continue
+                    if item.get("data"):
+                        return PollResult(
+                            True, data=base64.b64decode(item["data"])
+                        )
+                    if item.get("uri"):
+                        return PollResult(True, item["uri"])
+        errors = data.get("errors") or [{}]
+        raise ClipError(
+            "Google ไม่ได้ส่งคลิปกลับมา ลองปรับคำสั่งหรือเปลี่ยนรูป\n"
+            + (_message(data) or str(errors[0].get("message") or ""))[:300]
+        )
+
+    def open_download(self, url):
+        # The file name is all that is taken from the address, so the key can
+        # only go to Google's API.
+        found = re.search(r"files/([A-Za-z0-9_-]+)", urlparse(url).path)
+        if urlparse(url).netloc != self.HOST or not found:
+            raise ClipError("ลิงก์ดาวน์โหลดไม่ใช่ของ Google")
+        response = self.session.get(
+            f"{self.BASE}/files/{found[1]}:download?alt=media",
+            stream=True, timeout=TIMEOUT, allow_redirects=False,
+            headers=self._headers(),
+        )
+        if 300 <= response.status_code < 400:
+            # Google's file host: signed address, sent without the key.
+            return super().open_download(response.headers["Location"])
+        return response
+
+
+SERVICES = {
+    "free": FreeProvider, "paid": PaidProvider, "google": GoogleProvider,
+}
 
 
 def _wait(seconds, stopped):
@@ -288,8 +393,9 @@ def _wait(seconds, stopped):
         time.sleep(min(0.2, seconds))
 
 
-def finish(provider, job, target, progress, stopped, every=8, limit=1800):
+def finish(provider, job, target, progress, stopped, every=None, limit=1800):
     """Wait for a submitted job and save it as an MP4 at `target`."""
+    every = provider.every if every is None else every
     started = time.monotonic()
     failures = 0
     while True:
@@ -300,7 +406,7 @@ def finish(provider, job, target, progress, stopped, every=8, limit=1800):
             failures = 0
             if result.done:
                 progress("กำลังดาวน์โหลดคลิป")
-                _download(provider, result.url, target, stopped)
+                _download(provider, result, target, stopped)
                 return target
         except requests.RequestException:
             failures += 1
@@ -323,26 +429,33 @@ def finish(provider, job, target, progress, stopped, every=8, limit=1800):
         _wait(every * (1 + min(failures, 3)), stopped)
 
 
-def _download(provider, url, target, stopped):
+def _download(provider, result, target, stopped):
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_suffix(".part")
     try:
-        with provider.open_download(url) as response:
-            response.raise_for_status()
-            if response.status_code != 200:
-                raise requests.HTTPError(f"HTTP {response.status_code}")
-            with open(part, "wb") as handle:
-                for chunk in response.iter_content(1 << 16):
-                    if stopped():
-                        raise Stopped()
-                    handle.write(chunk)
+        if result.data:
+            part.write_bytes(result.data)
+        else:
+            _fetch(provider, result.url, part, stopped)
         with open(part, "rb") as handle:
             if handle.read(12)[4:8] != b"ftyp":
                 raise ClipError("ไฟล์ที่ได้ไม่ใช่วิดีโอ MP4")
         os.replace(part, target)
     finally:
         part.unlink(missing_ok=True)
+
+
+def _fetch(provider, url, part, stopped):
+    with provider.open_download(url) as response:
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise requests.HTTPError(f"HTTP {response.status_code}")
+        with open(part, "wb") as handle:
+            for chunk in response.iter_content(1 << 16):
+                if stopped():
+                    raise Stopped()
+                handle.write(chunk)
 
 
 def mp4_seconds(path):

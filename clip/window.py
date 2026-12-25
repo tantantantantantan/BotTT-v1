@@ -35,6 +35,12 @@ RATIO_LABELS = {
 KEY_PAGES = {
     "free": "https://open.bigmodel.cn/usercenter/apikeys",
     "paid": "https://openrouter.ai/settings/keys",
+    "google": "https://aistudio.google.com/apikey",
+}
+KEY_HINTS = {
+    "free": "วาง API Key ตัวฟรี",
+    "paid": "วาง OpenRouter API Key",
+    "google": "วาง Google AI Studio API Key",
 }
 
 
@@ -57,6 +63,7 @@ class ClipWindow(QMainWindow):
         self.image_path = ""
         self.last_clip = None
         self.auto_prompt = ""
+        self.key_slot = ""
 
         self.signals = Signals()
         self.signals.progress.connect(self._show_info)
@@ -132,7 +139,7 @@ class ClipWindow(QMainWindow):
         self.show_key.toggled.connect(self._toggle_key)
         self.get_key = QPushButton("เปิดหน้ารับคีย์")
         self.get_key.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(KEY_PAGES[self.mode]))
+            lambda: QDesktopServices.openUrl(QUrl(KEY_PAGES[self.service()]))
         )
         self.mode_hint = QLabel()
         self.mode_hint.setObjectName("hint")
@@ -267,16 +274,11 @@ class ClipWindow(QMainWindow):
     # ------------------------------------------------------------ form
 
     def _set_mode(self, mode):
-        self._save_key()
         self.mode = "paid" if mode == "paid" else "free"
         paid = self.mode == "paid"
         self.settings.set("mode", self.mode)
         (self.paid_button if paid else self.free_button).setChecked(True)
         self.model_box.setVisible(paid)
-        self.key_edit.setText(self.settings.get_key(self.mode))
-        self.key_edit.setPlaceholderText(
-            "วาง OpenRouter API Key" if paid else "วาง API Key ตัวฟรี"
-        )
         if paid and not getattr(self, "price_thread", None):
             self.price_thread = threading.Thread(
                 target=self._load_prices, daemon=True
@@ -289,10 +291,20 @@ class ClipWindow(QMainWindow):
             self.signals.prices.emit()
 
     def _save_key(self):
-        if hasattr(self, "mode"):
+        # key_slot is the service whose key the field shows right now.
+        if self.key_slot:
             text = self.key_edit.text().strip()
-            if text != self.settings.get_key(self.mode):
-                self.settings.set_key(self.mode, text)
+            if text != self.settings.get_key(self.key_slot):
+                self.settings.set_key(self.key_slot, text)
+
+    def _load_key(self):
+        self._save_key()
+        self.key_slot = self.service()
+        self.key_edit.setText(self.settings.get_key(self.key_slot))
+        self.key_edit.setPlaceholderText(KEY_HINTS[self.key_slot])
+
+    def service(self):
+        return self.model().service if self.mode == "paid" else "free"
 
     def _toggle_key(self, visible):
         self.key_edit.setEchoMode(
@@ -307,6 +319,7 @@ class ClipWindow(QMainWindow):
     def _model_changed(self, *_):
         paid = self.mode == "paid"
         self.settings.set("model", self.model().id)
+        self._load_key()
         allowed = self.model().ratios if paid else providers.RATIOS
         for index, ratio in enumerate(providers.RATIOS):
             self.ratio_group.button(index).setEnabled(ratio in allowed)
@@ -319,10 +332,11 @@ class ClipWindow(QMainWindow):
 
     def _update_cost(self, *_):
         if self.mode == "paid":
+            name = providers.SERVICES[self.service()].name
             cost = self.model().cost(self.seconds_box.currentData())
             self.mode_hint.setText(
-                f"คลิปนี้ประมาณ ${cost:.2f} ตัดจากเครดิต OpenRouter ของคุณ "
-                "ราคาจริงดูได้ในเว็บ OpenRouter"
+                f"คลิปนี้ประมาณ ${cost:.2f} ตัดจากเครดิต {name} ของคุณ "
+                f"ราคาจริงดูได้ในเว็บ {name}"
             )
             self.create_button.setText(f"สร้างคลิป (ประมาณ ${cost:.2f})")
         else:
@@ -373,14 +387,12 @@ class ClipWindow(QMainWindow):
 
     # ------------------------------------------------------------ work
 
-    def _provider(self, mode):
-        key = (
-            self.key_edit.text() if mode == self.mode
-            else self.settings.get_key(mode)
-        )
-        if mode == "paid":
-            return providers.PaidProvider(key, self.model())
-        return providers.FreeProvider(key)
+    def _provider(self, service):
+        self._save_key()
+        provider = providers.SERVICES[service](self.settings.get_key(service))
+        if self.mode == "paid" and service == self.model().service:
+            provider.model = self.model()
+        return provider
 
     def create(self):
         if self._busy():
@@ -391,7 +403,7 @@ class ClipWindow(QMainWindow):
             self._show_error("กรุณาเขียนคำสั่งสร้างคลิปก่อน")
             return
         try:
-            provider = self._provider(self.mode)
+            provider = self._provider(self.service())
         except providers.ClipError as ex:
             self._show_error(str(ex))
             return
@@ -401,7 +413,7 @@ class ClipWindow(QMainWindow):
             sound=self.sound_box.isChecked(), image=self.image_path,
         )
         self.settings.set("ratio", request.ratio)
-        self._start(provider, self.mode, request=request)
+        self._start(provider, self.service(), request=request)
 
     def collect_pending(self):
         pending = self.settings.get("pending")

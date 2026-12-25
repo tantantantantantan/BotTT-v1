@@ -49,3 +49,8 @@ shot(window, "clip_free.png")
 window._set_mode("paid")
 window.key_edit.setText("your-paid-key")
 shot(window, "clip_paid.png")
+window.model_box.setCurrentIndex(window.model_box.findData(
+    next(m.id for m in providers.PAID_MODELS if m.service == "google")
+))
+window.key_edit.setText("your-google-key")
+shot(window, "clip_google.png")
