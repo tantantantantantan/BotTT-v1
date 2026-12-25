@@ -51,7 +51,7 @@ RATIO_LABELS = {
     "4:3": "4:3\nแนวนอน",
 }
 KEY_PAGES = {
-    "free": "https://open.bigmodel.cn/usercenter/apikeys",
+    "free": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
     "paid": "https://openrouter.ai/settings/keys",
     "google": "https://aistudio.google.com/apikey",
 }
@@ -162,8 +162,8 @@ class ClipWindow(QMainWindow):
             button.setCheckable(True)
             self.mode_group.addButton(button)
             switch.addWidget(button)
-        self.free_button.clicked.connect(lambda: self._set_mode("free"))
-        self.paid_button.clicked.connect(lambda: self._set_mode("paid"))
+        self.free_button.clicked.connect(lambda: self._switch("free"))
+        self.paid_button.clicked.connect(lambda: self._switch("paid"))
         self.model_box = ComboBox()
         for model in providers.PAID_MODELS:
             self.model_box.addItem(model.label, model.id)
@@ -316,6 +316,12 @@ class ClipWindow(QMainWindow):
 
     # ------------------------------------------------------------ form
 
+    def _switch(self, mode):
+        self._set_mode(mode)
+        # An old message about the other service would only confuse.
+        if not self._busy() and not self.settings.get("pending"):
+            self._show_info("พร้อมสร้างคลิป")
+
     def _set_mode(self, mode):
         self.mode = "paid" if mode == "paid" else "free"
         paid = self.mode == "paid"
@@ -403,7 +409,8 @@ class ClipWindow(QMainWindow):
             self.create_button.setText(f"สร้างคลิป (ประมาณ ${cost:.2f})")
         else:
             self.mode_hint.setText(
-                "CogVideoX-Flash ไม่คิดค่าสร้างคลิป แต่มีโควตาและอาจต้องรอคิว"
+                "CogVideoX-Flash สร้างฟรี อาจต้องรอคิว มีลายน้ำ AI "
+                "และอาจได้คลิปสั้นกว่า 10 วินาที"
             )
             self.create_button.setText("สร้างคลิปฟรี")
 

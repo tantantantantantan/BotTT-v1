@@ -437,8 +437,26 @@ def test_window_never_sends_a_key_to_the_wrong_service(window, monkeypatch):
     assert window.key_edit.text() == "AQ.fake"
     assert window.settings.get_key("free") == ""
     assert "ยังไม่ได้สร้างคลิป" in window.status.text()
-    window._set_mode("free")
+    window.free_button.click()
+    assert window.mode == "free" and "Google" not in window.status.text()
     window.key_edit.setText("sk-or-fake")
     window.create()
     assert window.service() == "paid"
     assert window.settings.get_key("google") == "AQ.fake"
+
+
+def test_free_limits():
+    bad = Reply({"error": {"code": "1210", "message": "duration"}}, 400)
+    session = FakeSession(bad, Reply({"id": "f1"}))
+    provider = providers.FreeProvider("k", session)
+    assert provider.submit(providers.ClipRequest("x")) == "f1"
+    assert "duration" not in session.calls[1][2]["json"]
+    with pytest.raises(providers.ClipError, match="512"):
+        provider.submit(providers.ClipRequest("x" * 513))
+    assert len(session.calls) == 2
+
+
+def test_every_template_fits_the_free_limit():
+    for index in range(len(prompts.TEMPLATES)):
+        text = prompts.build(index, "n" * 90, "", picture=True)
+        assert len(text) <= providers.FreeProvider.MAX_PROMPT

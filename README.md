@@ -109,7 +109,7 @@ A code is the signed license in one line (`TA1-...`), bound to a program and an 
 
 - Free: `cogvideox-flash` on `open.bigmodel.cn` (Zhipu). Paid: OpenRouter's video API, or Gemini Omni with a Google AI Studio key (Interactions API, request fields taken from the google-genai SDK; no free tier for video); models are in `PAID_MODELS` in `clip/providers.py` and prices refresh from OpenRouter's public list.
 - Each customer uses their own API key, stored with Windows DPAPI. A submitted job is saved at once so it can be collected after a crash; submits are never retried automatically because they may cost money.
-- Not tested with a real key yet. The free service's request fields come from its official Python SDK; the sizes and the 10 second length come from third-party documentation.
+- Not tested with a real key yet. The free service's request fields come from its official Python SDK; its public API page lists the sizes, a 512 character prompt limit and no `duration` for the free model, so a clip may be shorter than 10 seconds.
 
 ### Sales material
 

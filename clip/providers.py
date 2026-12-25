@@ -15,7 +15,7 @@ from urllib.parse import quote, urlparse
 import requests
 
 TIMEOUT = 60
-MAX_IMAGE_MB = 8
+MAX_IMAGE_MB = 5
 IMAGE_TYPES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 }
@@ -142,12 +142,18 @@ class FreeProvider(Provider):
     no_money = "บัญชีนี้ยังใช้ตัวฟรีไม่ได้ กรุณาตรวจบัญชีในเว็บผู้ให้บริการ"
     BASE = "https://open.bigmodel.cn/api/paas/v4"
     MODEL = "cogvideox-flash"
+    MAX_PROMPT = 512
     SIZES = {
         "9:16": "1080x1920", "16:9": "1920x1080", "1:1": "1024x1024",
         "3:4": "960x1280", "4:3": "1280x960",
     }
 
     def _submit(self, request):
+        if len(request.prompt) > self.MAX_PROMPT:
+            raise ClipError(
+                f"ตัวฟรีรับคำสั่งไม่เกิน {self.MAX_PROMPT} ตัวอักษร "
+                f"ตอนนี้ {len(request.prompt)} กรุณาตัดให้สั้นลง"
+            )
         body = {
             "model": self.MODEL,
             "prompt": request.prompt,
@@ -160,9 +166,16 @@ class FreeProvider(Provider):
         image = request.image_data_url()
         if image:
             body["image_url"] = image
-        return self._call(
-            "POST", f"{self.BASE}/videos/generations", json=body
-        ).get("id")
+        url = f"{self.BASE}/videos/generations"
+        try:
+            return self._call("POST", url, json=body).get("id")
+        except ClipError as ex:
+            # The length is only documented for this service's paid model. A
+            # refused request makes no clip, so ask again without it.
+            if getattr(ex, "code", None) != 400:
+                raise
+            del body["duration"]
+            return self._call("POST", url, json=body).get("id")
 
     def poll(self, job):
         data = self._call("GET", f"{self.BASE}/async-result/{job}")
