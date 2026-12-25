@@ -4,3 +4,5 @@ body{width:1080px;height:1350px;overflow:hidden;position:relative;font:500 32px/
 h1,h2,b,.k{font-family:Kanit,sans-serif}
 .brand{position:absolute;left:64px;top:52px;font:700 34px Kanit}.brand i{font-style:normal;color:#14994a}.brand u{text-decoration:none;color:#1557e6}
 .robot{position:absolute}
+.sc{position:relative;overflow:hidden}.sc svg{display:block}
+.fine{font-size:24px;line-height:1.45}
